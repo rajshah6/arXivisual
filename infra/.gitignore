@@ -19,3 +19,4 @@ tf_env.sh
 .cutover-wizard.env
 cutover-wizard.sh
 tf.sh
+apply-cost-cuts.sh

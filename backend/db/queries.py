@@ -43,6 +43,14 @@ JOB_DUPLICATE_ERROR = "Duplicate submission; another run was already in flight."
 # Rows that provably never spent anything (see count_jobs_created_since).
 _NEVER_RAN_ERRORS = (JOB_NOT_STARTED_ERROR, JOB_DUPLICATE_ERROR)
 
+# Longer than the worst honest paper: ingest 15 min + generation 40 min +
+# two waves of 25-min renders + an 18-min repair and its re-render is ~2.5 h
+# (temporal_app/workflows.py timeouts). The old 2 h cutoff could fail a job
+# that was still legitimately rendering; the worker then rewrote the row on
+# finalize, but pollers saw "failed" in between.
+STALE_JOB_HOURS = 3.0
+
+
 async def create_job(db: AsyncSession, arxiv_id: str) -> str:
     """Create a new processing job and return the job_id."""
     job_id = f"job_{uuid.uuid4().hex[:12]}"
@@ -68,14 +76,15 @@ async def get_job(db: AsyncSession, job_id: str) -> ProcessingJob | None:
 
 
 async def get_active_job_for_paper(
-    db: AsyncSession, arxiv_id: str, max_age_hours: float = 2.0
+    db: AsyncSession, arxiv_id: str, max_age_hours: float = STALE_JOB_HOURS
 ) -> ProcessingJob | None:
     """Find a genuinely in-flight job for a paper, newest first.
 
     Jobs older than ``max_age_hours`` are ignored: a worker interrupted mid-run
     (e.g. by a redeploy) strands its job at "processing" forever, and treating
     such a zombie as active would block the paper from ever being re-processed
-    via dedupe. No real pipeline run approaches this age (p95 is ~7 minutes).
+    via dedupe. Same age as the reaper (STALE_JOB_HOURS): a shorter cutoff hid
+    a slow-but-live run from dedupe.
 
     Note: jobs are created with paper_id=None (FK) and linked by the worker a
     few seconds in, so this misses just-created jobs — callers pair it with the
@@ -114,14 +123,6 @@ async def count_jobs_created_since(db: AsyncSession, since: datetime) -> int:
         )
     )
     return int(result.scalar_one())
-
-
-# Longer than the worst honest paper: ingest 15 min + generation 40 min +
-# two waves of 25-min renders + an 18-min repair and its re-render is ~2.5 h
-# (temporal_app/workflows.py timeouts). The old 2 h cutoff could fail a job
-# that was still legitimately rendering; the worker then rewrote the row on
-# finalize, but pollers saw "failed" in between.
-STALE_JOB_HOURS = 3.0
 
 
 async def reap_stale_jobs(db: AsyncSession, max_age_hours: float = STALE_JOB_HOURS) -> int:
@@ -338,7 +339,7 @@ async def create_paper(
     return paper
 
 
-async def list_paper_summaries(db: AsyncSession, active_job_max_age_hours: float = 2.0) -> list[dict]:
+async def list_paper_summaries(db: AsyncSession, active_job_max_age_hours: float = STALE_JOB_HOURS) -> list[dict]:
     """Explore-gallery rows without loading section text for every paper.
 
     ``playable_sections`` = distinct sections that have a complete video (what

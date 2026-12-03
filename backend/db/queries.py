@@ -230,7 +230,14 @@ STALE_TEXT_CHARS = 3400
 
 
 def is_stale(ingested_at: datetime | None, text_chars: int) -> bool:
-    """Pre-fix ingest whose stored text is abstract-sized: not a paper."""
+    """Pre-fix ingest whose stored text is abstract-sized: not a paper.
+
+    A paper with NO stored text is stale whenever it was ingested: ingest
+    commits the paper row before its sections, so a worker killed in between
+    (or a failed section write) left a row that every later run skipped as
+    "already ingested" and could never visualize."""
+    if text_chars == 0:
+        return True
     if ingested_at is not None and ingested_at >= ABSTRACT_INGEST_FIXED_AT:
         return False
     return text_chars < STALE_TEXT_CHARS

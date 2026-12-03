@@ -10,7 +10,7 @@ Thanks for your interest in contributing. This is a short guide to getting a cha
 cd backend
 cp .env.example .env          # fill in Azure OpenAI keys for online work
 uv sync --extra dev
-uv run uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uv run uvicorn main:app --reload --port 8000
 ```
 
 Manim needs FFmpeg, Cairo, and Pango installed locally (plus LaTeX for `MathTex` scenes), but the unit tests never render — you can develop against the test suite without them.

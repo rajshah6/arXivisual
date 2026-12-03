@@ -114,7 +114,7 @@ async def root():
 if __name__ == "__main__":
     import uvicorn
 
-    host = os.getenv("API_HOST", "0.0.0.0")
+    host = os.getenv("API_HOST", "127.0.0.1")
     # Support PORT (Render, Railway, Fly) and API_PORT (local)
     port = int(os.getenv("PORT") or os.getenv("API_PORT", "8000"))
 

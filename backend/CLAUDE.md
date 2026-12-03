@@ -143,6 +143,10 @@ npm/pip audit (advisory). `evals.yml` — weekly (Mondays 06:00 UTC) golden-set 
 - `RENDER_CONCURRENCY` (3) — parallel manim renders per host; `PIPELINE_CONCURRENCY` (2) — concurrent
   generations on the Temporal worker (surplus queues on the server).
 - `RENDER_MODE` `local|modal` (default `local`; `modal` also disables the local RenderTester gate).
+- `RENDER_SUBPROCESS_USER` (unset = off) — run LLM-generated render and dry-run code as this Unix user
+  (`rendering/sandbox_env.py:child_user_kwargs`; only when the process is root, i.e. the container). Without it
+  the child can read every server secret from `/proc/<ppid>/environ`. Not yet proven in the production image:
+  test one render there before setting it in Terraform.
 - `RENDER_TEST_EXECUTE=1` (default) — RenderTester executes `construct()` in a dry-run subprocess with TTS
   stubbed (`agents/dry_run_driver.py`, ~0.2s/scene, no network): catches the runtime-error class import
   testing can't (e.g. numpy truth-value `if` on `get_center()`). `0` = import-only: the same secret-scrubbed

@@ -109,6 +109,9 @@ class ProgressUpdate:
     job_id: str
     completed: int
     total: int
+    # Renders that produced a video. None on finalize (where ``completed``
+    # already is the success count) and on updates from older workflow runs.
+    succeeded: int | None = None
 
 
 @activity.defn
@@ -469,7 +472,9 @@ async def update_render_progress(params: ProgressUpdate) -> None:
         await queries.update_job_status(
             db, params.job_id,
             progress=0.75 + 0.20 * (params.completed / max(1, params.total)),
-            sections_completed=params.completed,
+            # Only successful renders are completed sections (a failed render
+            # has no video), same as the legacy path.
+            sections_completed=params.completed if params.succeeded is None else params.succeeded,
         )
 
 

@@ -37,7 +37,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from agents.dry_run_driver import IMPORT_ONLY_FLAG, SENTINEL_FAIL, SENTINEL_OK
-from rendering.sandbox_env import scrubbed_env
+from rendering.sandbox_env import child_user_kwargs, scrubbed_env
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +232,7 @@ class RenderTester:
                     cwd=tmpdir,
                     env=env,
                     stdin=subprocess.DEVNULL,
+                    **child_user_kwargs(env, Path(tmpdir)),
                 )
             except subprocess.TimeoutExpired:
                 # A dry-run timeout is NOT evidence of bad code. Under load the

@@ -73,7 +73,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full walkthrough.
 cd backend
 cp .env.example .env          # Fill in your Azure OpenAI keys
 uv sync
-uv run uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uv run uvicorn main:app --reload --port 8000
 ```
 
 API docs are served at http://localhost:8000/docs. With no `DATABASE_URL` set, the backend uses a local SQLite file; videos are written to `media/videos/`.

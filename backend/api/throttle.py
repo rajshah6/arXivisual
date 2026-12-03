@@ -2,17 +2,18 @@
 
 Every ``POST /api/process`` run costs real money (LLM generation + rendering,
 roughly $0.10/paper) and minutes of the container's 2 vCPUs — and the endpoint
-is public with real traffic. Two guards:
+is public with real traffic. Guards:
 
-- Sliding-window rate limits: per-client-IP and a global cap across all clients.
+- Durable ceilings counted from the jobs table by the route (same number on
+  every replica): the daily new-paper cap and the global rolling window.
+- In-memory sliding windows per client IP (hourly and daily).
 - A short-TTL recent-jobs map used for duplicate-submit detection during the
   window before the worker links ``job.paper_id`` (it's NULL at creation to
   avoid an FK violation, so a DB lookup alone misses immediate double-clicks).
 
-State is in-memory and per-replica. With Container Apps at 1-2 replicas that
-bounds cost within a small factor of the configured limits, which is the goal —
-this is a cost fuse, not billing-grade accounting. A shared store (Redis) is the
-upgrade path if replicas grow.
+Only the per-IP windows and the recent-jobs map are in-memory and per-replica.
+With Container Apps at 1-2 API replicas a client gets at most twice its per-IP
+share; the durable ceilings above bound the spend.
 """
 
 from __future__ import annotations

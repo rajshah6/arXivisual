@@ -107,14 +107,14 @@ app.include_router(api_router)
 
 @app.get("/", include_in_schema=False)
 async def root():
-    """Redirect root to API documentation."""
-    return RedirectResponse(url="/docs")
+    """Redirect root to the health check (/docs is off in production)."""
+    return RedirectResponse(url="/api/health")
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    host = os.getenv("API_HOST", "0.0.0.0")
+    host = os.getenv("API_HOST", "127.0.0.1")
     # Support PORT (Render, Railway, Fly) and API_PORT (local)
     port = int(os.getenv("PORT") or os.getenv("API_PORT", "8000"))
 

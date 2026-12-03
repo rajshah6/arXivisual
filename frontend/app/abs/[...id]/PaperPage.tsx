@@ -405,11 +405,12 @@ export function PaperPage({
     if (bgReady) loadPaper();
   }, [bgReady, loadPaper]);
 
-  // Refetch while sections still lack videos (late renders trickle in). Keeps
-  // polling until EVERY section has its video or the retry budget runs out —
-  // the old `some()` stop condition abandoned all but the first-arriving video.
+  // Refetch while videos are still being made (late renders trickle in).
+  // Only then: a paper gets at most 5 videos, so most finished papers keep
+  // sections without one forever, and refetching on "a section lacks a video"
+  // cost 12 extra paper loads on almost every page view.
   const missingVideoCount =
-    state.type === "ready"
+    state.type === "ready" && state.paper.rendering
       ? state.paper.sections.filter((s) => !s.video_url).length
       : 0;
   useEffect(() => {
@@ -422,7 +423,8 @@ export function PaperPage({
       const paper = await getPaper(arxivId).catch(() => null);
       if (!paper) return;
       const stillMissing = paper.sections.filter((s) => !s.video_url).length;
-      if (stillMissing < missingVideoCount) {
+      // Also stop once nothing is rendering any more (the last render failed).
+      if (stillMissing < missingVideoCount || !paper.rendering) {
         setState((prev) => ({
           type: "ready",
           paper,

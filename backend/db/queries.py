@@ -402,56 +402,12 @@ async def list_paper_summaries(db: AsyncSession, active_job_max_age_hours: float
     ]
 
 
-async def list_papers(db: AsyncSession) -> list[Paper]:
-    """List all papers with their sections and visualizations."""
-    result = await db.execute(
-        select(Paper)
-        .options(
-            selectinload(Paper.sections),
-            selectinload(Paper.visualizations),
-        )
-        .order_by(Paper.created_at.desc())
-    )
-    return list(result.scalars().all())
-
-
 async def paper_exists(db: AsyncSession, arxiv_id: str) -> bool:
     """Check if a paper exists in the database."""
     result = await db.execute(
         select(Paper.id).where(Paper.id == arxiv_id)
     )
     return result.scalar_one_or_none() is not None
-
-
-# === Sections ===
-
-async def create_section(
-    db: AsyncSession,
-    section_id: str,
-    paper_id: str,
-    title: str,
-    content: str,
-    level: int = 1,
-    order_index: int = 0,
-    equations: list | None = None,
-    figures: list | None = None,
-    tables: list | None = None,
-) -> Section:
-    """Create a new section."""
-    section = Section(
-        id=section_id,
-        paper_id=paper_id,
-        title=title,
-        content=content,
-        level=level,
-        order_index=order_index,
-        equations=equations or [],
-        figures=figures or [],
-        tables=tables or [],
-    )
-    db.add(section)
-    await db.commit()
-    return section
 
 
 # === Visualizations ===

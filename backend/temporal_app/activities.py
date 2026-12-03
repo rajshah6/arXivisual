@@ -315,6 +315,10 @@ async def render_visualization(params: RenderInput) -> RenderResult:
     error: str | None = None
     severity = "none"
     issues: list[str] = []
+    # A repair is stored under its own name: the original's URL is cached for
+    # a year (browser + CDN), so overwriting it left viewers on the defective
+    # video the repair had just paid to fix.
+    video_name = f"{params.viz_id}_r1" if params.is_repair else None
     try:
         async with _heartbeating(f"rendering {params.viz_id}"):
             if qa_enabled:
@@ -323,6 +327,7 @@ async def render_visualization(params: RenderInput) -> RenderResult:
                     manim_code=params.manim_code,
                     quality="low_quality",
                     collect_qa=True,
+                    video_name=video_name,
                 )
                 if verdict is not None:
                     severity = verdict.severity
@@ -332,6 +337,7 @@ async def render_visualization(params: RenderInput) -> RenderResult:
                     viz_id=params.viz_id,
                     manim_code=params.manim_code,
                     quality="low_quality",
+                    video_name=video_name,
                 )
     except Exception as exc:
         succeeded = False

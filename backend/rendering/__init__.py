@@ -62,6 +62,7 @@ async def process_visualization(
     manim_code: str,
     quality: str = "low_quality",
     collect_qa: bool = False,
+    video_name: str | None = None,
 ):
     """
     Process a visualization: render Manim code and save the video.
@@ -70,6 +71,9 @@ async def process_visualization(
         viz_id: Unique identifier for this visualization
         manim_code: Complete Manim Python code
         quality: Rendering quality ("low_quality", "medium_quality", "high_quality")
+        video_name: Storage name for the video (default: ``viz_id``). Stored
+            videos are cached for a year, so a re-render that must be SEEN
+            (a repair) needs a new name, never an overwrite.
         collect_qa: When True, run the visual QA judge INLINE and return
             ``(video_url, verdict)`` so the caller (the Temporal render
             activity) can drive a repair pass. When False (legacy path),
@@ -96,7 +100,7 @@ async def process_visualization(
 
     # Save to storage FIRST — visual QA must never delay video delivery.
     logger.info("[Processing Visualization] Saving to storage...")
-    video_url = await save_video(video_bytes, f"{viz_id}.mp4")
+    video_url = await save_video(video_bytes, f"{video_name or viz_id}.mp4")
     logger.info("[Processing Visualization] Video saved successfully")
     logger.info(f"[Processing Visualization] Video URL: {video_url}")
 

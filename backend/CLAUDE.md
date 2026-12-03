@@ -9,7 +9,8 @@ FastAPI service that turns an arXiv ID into narrated Manim explainer videos, liv
 POST /api/process  (api/routes.py: rate-limit + dedupe [api/throttle.py] + stale-job reap [db/queries.py])
         │
         ├─ USE_TEMPORAL=1 → Temporal workflow  paper-{arxiv_id}   (temporal_app/workflows.py, durable)
-        └─ off / Temporal error → FastAPI BackgroundTasks legacy path (jobs/worker.py) — fail-open
+        ├─ USE_TEMPORAL=1 and the workflow start fails → 503 + Retry-After, job retired — fail-closed
+        └─ USE_TEMPORAL off (local dev, tests) → FastAPI BackgroundTasks legacy path (jobs/worker.py)
         │
   ingest (ingestion/) → agent pipeline (agents/pipeline.py) → parallel renders
   (rendering/local_runner.py: manim subprocess + TTS) → Cloudflare R2 upload (rendering/storage.py)
@@ -112,7 +113,7 @@ npm/pip audit (advisory). `evals.yml` — weekly (Mondays 06:00 UTC) golden-set 
   spoofing `X-Forwarded-For`): (1) `TURNSTILE_SECRET_KEY`\* — server-verified Cloudflare Turnstile, skipped
   when unset, fails CLOSED when set; every token is minted with action `start-paper` and the paper id as cData
   (`turnstile_cdata`, mirrored in `TurnstileWidget.tsx`) and the API refuses tokens for any other action/paper,
-  so one solved challenge starts one paper — deploy the frontend BEFORE the API when the binding changes; (2) `DAILY_NEW_PAPER_CAP` (80) — durable per-UTC-day ceiling counted from
+  so one solved challenge starts one paper — deploy the frontend BEFORE the API when the binding changes; (2) `DAILY_NEW_PAPER_CAP` (default 80; prod sets 100 in Terraform) — durable per-UTC-day ceiling counted from
   the jobs table (the spend guarantee; cached papers stay free; 0 disables); (3) `RATE_LIMIT_PROCESS_GLOBAL`
   (30 per `RATE_LIMIT_PROCESS_WINDOW_SECONDS`=3600; prod sets 6) — the global rolling window, ALSO counted from
   the jobs table (it was an in-memory limiter, i.e. per replica: two replicas silently doubled it); (4) in-memory
@@ -129,7 +130,7 @@ npm/pip audit (advisory). `evals.yml` — weekly (Mondays 06:00 UTC) golden-set 
 
 ## Feature flags
 
-- `USE_TEMPORAL=1` — durable orchestration; any Temporal error falls back (fail-open) to the legacy in-process path.
+- `USE_TEMPORAL=1` — durable orchestration; a failed workflow start answers 503 (fail-closed, `routes.py:_refuse_unstarted_job`) — nothing runs in the API process. The legacy in-process path runs only when the flag is off.
 - `ENABLE_VISUAL_QA=1` — vision judge on rendered frames (observe-only on legacy path; verdict feeds repair on Temporal path).
 - `VISUAL_QA_REPAIR=1` — one **vision-grounded** repair round for `major` defects (Temporal path only): the
   rendered video is read back through the storage backend (never the CDN URL — stable keys cache for a year),

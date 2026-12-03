@@ -159,15 +159,26 @@ def _azure_base_url() -> str:
     return f"{endpoint}/openai/v1/"
 
 
+def _azure_client_kwargs() -> dict:
+    """Client kwargs for Azure OpenAI.
+
+    The key goes out as the Bearer token AND as ``api-key``: Azure accepts
+    either, but an API gateway in front of it may only honour ``api-key``.
+    """
+    key = os.environ["AZURE_OPENAI_API_KEY"]
+    return {
+        "base_url": _azure_base_url(),
+        "api_key": key,
+        "default_headers": {"api-key": key},
+        "timeout": 300.0,  # 5 min: large paper summaries
+    }
+
+
 def _get_azure_client():
     global _azure_async_client  # noqa: PLW0603 — lazy singleton cache
     if _azure_async_client is None:
         _, AsyncOpenAI = _openai_classes()
-        _azure_async_client = AsyncOpenAI(
-            base_url=_azure_base_url(),
-            api_key=os.environ["AZURE_OPENAI_API_KEY"],
-            timeout=300.0,  # 5 min — large paper summarization needs headroom
-        )
+        _azure_async_client = AsyncOpenAI(**_azure_client_kwargs())
     return _azure_async_client
 
 
@@ -175,11 +186,7 @@ def _get_azure_sync_client():
     global _azure_sync_client  # noqa: PLW0603 — lazy singleton cache
     if _azure_sync_client is None:
         OpenAI, _ = _openai_classes()
-        _azure_sync_client = OpenAI(
-            base_url=_azure_base_url(),
-            api_key=os.environ["AZURE_OPENAI_API_KEY"],
-            timeout=300.0,
-        )
+        _azure_sync_client = OpenAI(**_azure_client_kwargs())
     return _azure_sync_client
 
 

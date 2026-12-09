@@ -13,10 +13,12 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Microsoft Clarity sets cookies (after consent); the bar is the notice.
-// Inlined at build time from the NEXT_PUBLIC_CLARITY_PROJECT_ID build arg —
-// unset (local dev, CI) means no Clarity and no bar.
-const CLARITY_ENABLED = Boolean(process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID);
+// PostHog and Microsoft Clarity set cookies only after consent; the bar asks.
+// Both are inlined at build time, and with neither set (local dev, CI) there
+// are no cookies and no bar.
+const ASK_FOR_COOKIES = Boolean(
+  process.env.NEXT_PUBLIC_POSTHOG_KEY || process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID,
+);
 
 const jsonLd = {
   "@context": "https://schema.org",
@@ -143,7 +145,7 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-dvh bg-black text-[#e8e8e8]`}
       >
         <div className="min-h-dvh">{children}</div>
-        {CLARITY_ENABLED ? <ConsentBar /> : null}
+        {ASK_FOR_COOKIES ? <ConsentBar /> : null}
       </body>
     </html>
   );

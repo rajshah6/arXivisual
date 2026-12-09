@@ -6,7 +6,17 @@ import type { NextConfig } from "next";
 // proxy docs; the region follows NEXT_PUBLIC_POSTHOG_HOST (the UI host):
 // https://eu.posthog.com selects the EU ingest/assets hosts, anything else US.
 // Evaluated at `next build` — the build arg must be present then, not at run.
-const POSTHOG_ENABLED = Boolean(process.env.NEXT_PUBLIC_POSTHOG_KEY);
+//
+// The Vercel project has no NEXT_PUBLIC_POSTHOG_KEY, so its production build
+// falls back to the project token here (public: it ships in the browser bundle;
+// same value as the GitHub repository variable). Local, CI and preview builds
+// stay off unless the variable is set.
+const POSTHOG_KEY =
+  process.env.NEXT_PUBLIC_POSTHOG_KEY ||
+  (process.env.VERCEL_ENV === "production"
+    ? "phc_p9Tu2TM4soP2zxJqB47meUBjPeVs26XhYqvhxX3YfPkq"
+    : "");
+const POSTHOG_ENABLED = Boolean(POSTHOG_KEY);
 const POSTHOG_REGION = (process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "").includes("eu.") ? "eu" : "us";
 
 // Baseline response headers for every path. Deliberately no CSP here:
@@ -23,6 +33,9 @@ const SECURITY_HEADERS = [
 ];
 
 const nextConfig: NextConfig = {
+  // Inlined into the client bundle for instrumentation-client.ts.
+  env: { NEXT_PUBLIC_POSTHOG_KEY: POSTHOG_KEY },
+
   // Self-hosted on Azure Container Apps: `next build` emits a minimal Node
   // server plus only the files it traces into .next/standalone, which the
   // Dockerfile copies into a small runtime image (no node_modules, no Vercel).

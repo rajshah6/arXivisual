@@ -25,6 +25,23 @@ export function registerAnalytics(fn: CaptureFn, errorFn?: CaptureErrorFn): void
   captureError = errorFn ?? null;
 }
 
+type ConsentFn = (granted: boolean) => void;
+let applyConsent: ConsentFn | null = null;
+
+/** Called once by instrumentation-client.ts: how to turn analytics cookies on or off. */
+export function registerAnalyticsConsent(fn: ConsentFn): void {
+  applyConsent = fn;
+}
+
+/** The visitor answered the cookie notice. No-op when analytics is off. */
+export function setAnalyticsConsent(granted: boolean): void {
+  try {
+    applyConsent?.(granted);
+  } catch {
+    // Analytics must never break the page.
+  }
+}
+
 export function isAnalyticsReady(): boolean {
   return capture !== null;
 }

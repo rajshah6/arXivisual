@@ -43,6 +43,14 @@ JOB_DUPLICATE_ERROR = "Duplicate submission; another run was already in flight."
 # Rows that provably never spent anything (see count_jobs_created_since).
 _NEVER_RAN_ERRORS = (JOB_NOT_STARTED_ERROR, JOB_DUPLICATE_ERROR)
 
+# Longer than the worst honest paper: ingest 15 min + generation 40 min +
+# two waves of 25-min renders + an 18-min repair and its re-render is ~2.5 h
+# (temporal_app/workflows.py timeouts). The old 2 h cutoff could fail a job
+# that was still legitimately rendering; the worker then rewrote the row on
+# finalize, but pollers saw "failed" in between.
+STALE_JOB_HOURS = 3.0
+
+
 async def create_job(db: AsyncSession, arxiv_id: str) -> str:
     """Create a new processing job and return the job_id."""
     job_id = f"job_{uuid.uuid4().hex[:12]}"
@@ -68,14 +76,15 @@ async def get_job(db: AsyncSession, job_id: str) -> ProcessingJob | None:
 
 
 async def get_active_job_for_paper(
-    db: AsyncSession, arxiv_id: str, max_age_hours: float = 2.0
+    db: AsyncSession, arxiv_id: str, max_age_hours: float = STALE_JOB_HOURS
 ) -> ProcessingJob | None:
     """Find a genuinely in-flight job for a paper, newest first.
 
     Jobs older than ``max_age_hours`` are ignored: a worker interrupted mid-run
     (e.g. by a redeploy) strands its job at "processing" forever, and treating
     such a zombie as active would block the paper from ever being re-processed
-    via dedupe. No real pipeline run approaches this age (p95 is ~7 minutes).
+    via dedupe. Same age as the reaper (STALE_JOB_HOURS): a shorter cutoff hid
+    a slow-but-live run from dedupe.
 
     Note: jobs are created with paper_id=None (FK) and linked by the worker a
     few seconds in, so this misses just-created jobs — callers pair it with the
@@ -114,14 +123,6 @@ async def count_jobs_created_since(db: AsyncSession, since: datetime) -> int:
         )
     )
     return int(result.scalar_one())
-
-
-# Longer than the worst honest paper: ingest 15 min + generation 40 min +
-# two waves of 25-min renders + an 18-min repair and its re-render is ~2.5 h
-# (temporal_app/workflows.py timeouts). The old 2 h cutoff could fail a job
-# that was still legitimately rendering; the worker then rewrote the row on
-# finalize, but pollers saw "failed" in between.
-STALE_JOB_HOURS = 3.0
 
 
 async def reap_stale_jobs(db: AsyncSession, max_age_hours: float = STALE_JOB_HOURS) -> int:
@@ -229,7 +230,14 @@ STALE_TEXT_CHARS = 3400
 
 
 def is_stale(ingested_at: datetime | None, text_chars: int) -> bool:
-    """Pre-fix ingest whose stored text is abstract-sized: not a paper."""
+    """Pre-fix ingest whose stored text is abstract-sized: not a paper.
+
+    A paper with NO stored text is stale whenever it was ingested: ingest
+    commits the paper row before its sections, so a worker killed in between
+    (or a failed section write) left a row that every later run skipped as
+    "already ingested" and could never visualize."""
+    if text_chars == 0:
+        return True
     if ingested_at is not None and ingested_at >= ABSTRACT_INGEST_FIXED_AT:
         return False
     return text_chars < STALE_TEXT_CHARS
@@ -338,7 +346,7 @@ async def create_paper(
     return paper
 
 
-async def list_paper_summaries(db: AsyncSession, active_job_max_age_hours: float = 2.0) -> list[dict]:
+async def list_paper_summaries(db: AsyncSession, active_job_max_age_hours: float = STALE_JOB_HOURS) -> list[dict]:
     """Explore-gallery rows without loading section text for every paper.
 
     ``playable_sections`` = distinct sections that have a complete video (what
@@ -401,56 +409,12 @@ async def list_paper_summaries(db: AsyncSession, active_job_max_age_hours: float
     ]
 
 
-async def list_papers(db: AsyncSession) -> list[Paper]:
-    """List all papers with their sections and visualizations."""
-    result = await db.execute(
-        select(Paper)
-        .options(
-            selectinload(Paper.sections),
-            selectinload(Paper.visualizations),
-        )
-        .order_by(Paper.created_at.desc())
-    )
-    return list(result.scalars().all())
-
-
 async def paper_exists(db: AsyncSession, arxiv_id: str) -> bool:
     """Check if a paper exists in the database."""
     result = await db.execute(
         select(Paper.id).where(Paper.id == arxiv_id)
     )
     return result.scalar_one_or_none() is not None
-
-
-# === Sections ===
-
-async def create_section(
-    db: AsyncSession,
-    section_id: str,
-    paper_id: str,
-    title: str,
-    content: str,
-    level: int = 1,
-    order_index: int = 0,
-    equations: list | None = None,
-    figures: list | None = None,
-    tables: list | None = None,
-) -> Section:
-    """Create a new section."""
-    section = Section(
-        id=section_id,
-        paper_id=paper_id,
-        title=title,
-        content=content,
-        level=level,
-        order_index=order_index,
-        equations=equations or [],
-        figures=figures or [],
-        tables=tables or [],
-    )
-    db.add(section)
-    await db.commit()
-    return section
 
 
 # === Visualizations ===
@@ -614,57 +578,6 @@ async def update_visualization_status(
         viz.video_url = video_url
     if error:
         viz.error = error
-
-    await db.commit()
-    return viz
-
-
-async def upsert_visualization(
-    db: AsyncSession,
-    viz_id: str,
-    paper_id: str,
-    section_id: str,
-    concept: str,
-    status: str = "pending",
-    video_url: str | None = None,
-    storyboard: dict | None = None,
-    manim_code: str | None = None,
-) -> Visualization:
-    """Create or update a visualization."""
-    result = await db.execute(
-        select(Visualization).where(Visualization.id == viz_id)
-    )
-    viz = result.scalar_one_or_none()
-
-    if viz:
-        # Update existing visualization
-        viz.paper_id = paper_id  # was never rewritten -> orphan rows across sibling papers
-        viz.section_id = section_id
-        viz.concept = concept
-        viz.status = status
-        if status == "pending":
-            # A re-run must not keep serving the previous run's video/error.
-            viz.video_url = None
-            viz.error = None
-        if video_url:
-            viz.video_url = video_url
-        if storyboard:
-            viz.storyboard = storyboard
-        if manim_code:
-            viz.manim_code = manim_code
-    else:
-        # Create new visualization
-        viz = Visualization(
-            id=viz_id,
-            paper_id=paper_id,
-            section_id=section_id,
-            concept=concept,
-            storyboard=storyboard,
-            manim_code=manim_code,
-            status=status,
-            video_url=video_url,
-        )
-        db.add(viz)
 
     await db.commit()
     return viz

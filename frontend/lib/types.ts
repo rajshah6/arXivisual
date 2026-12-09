@@ -16,6 +16,8 @@ export type Paper = {
   pdf_url: string;
   html_url?: string;
   sections: Section[];
+  // True while a video is still being made (a pending/rendering row).
+  rendering?: boolean;
 };
 
 // stale = abstract-only ingest from before the LaTeXML fix; hidden until re-processed.

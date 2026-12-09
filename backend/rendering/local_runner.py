@@ -13,9 +13,9 @@ import tempfile
 from pathlib import Path
 
 try:
-    from .sandbox_env import scrubbed_env
+    from .sandbox_env import child_user_kwargs, scrubbed_env
 except ImportError:  # run as a script: python rendering/local_runner.py
-    from sandbox_env import scrubbed_env
+    from sandbox_env import child_user_kwargs, scrubbed_env
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +178,10 @@ def _run_manim_subprocess(
         logger.info(f"{tag} Starting Manim render for scene: {scene_name}")
         logger.debug(f"{tag} Command: {' '.join(cmd)}")
 
+        env = _tts_subprocess_env()
+        # Opt-in (RENDER_SUBPROCESS_USER): run the generated code as another
+        # user, with the temp dir and this scene's narration cache handed over.
+        as_user = child_user_kwargs(env, tmpdir_path, (output_dir / "voiceovers").resolve())
         try:
             result = subprocess.run(
                 cmd,
@@ -185,8 +189,9 @@ def _run_manim_subprocess(
                 text=True,
                 timeout=300,
                 cwd=tmpdir,
-                env=_tts_subprocess_env(),
+                env=env,
                 stdin=subprocess.DEVNULL,
+                **as_user,
             )
             if result.stdout:
                 logger.debug(f"{tag} Manim stdout:\n{result.stdout}")

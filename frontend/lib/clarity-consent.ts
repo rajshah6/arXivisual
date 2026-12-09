@@ -30,7 +30,11 @@ export function isClarityConfigured(): boolean {
 
 export type ConsentChoice = "granted" | "denied";
 
-const STORAGE_KEY = "arxivisual.clarity-consent";
+// One key per notice. A yes to analytics cookies is not a yes to Clarity's
+// session replays, so turning Clarity on later asks everyone again.
+const STORAGE_KEY = CLARITY_PROJECT_ID
+  ? "arxivisual.clarity-consent"
+  : "arxivisual.analytics-consent";
 
 export function getStoredConsent(): ConsentChoice | null {
   if (typeof window === "undefined") return null;

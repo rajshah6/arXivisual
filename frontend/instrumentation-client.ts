@@ -8,7 +8,7 @@
  * initialises and no analytics request is ever made.
  */
 import posthog from "posthog-js";
-import { registerAnalytics } from "@/lib/analytics";
+import { registerAnalytics, registerAnalyticsConsent } from "@/lib/analytics";
 import { CLARITY_PROJECT_ID, applyStoredClarityConsent } from "@/lib/clarity-consent";
 
 const POSTHOG_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY;
@@ -31,11 +31,19 @@ if (POSTHOG_KEY) {
     // History API changes, so App Router navigations count exactly once —
     // no manual pageview hook.
     defaults: "2026-05-30",
-    // No cookies, no local/session storage. Identity is a privacy-preserving
-    // hash computed on PostHog's servers; the project setting
-    // "Cookieless server hash mode" must be ON or these events are dropped.
-    cookieless_mode: "always",
+    // Cookies only for visitors who accept them in components/ConsentBar.tsx,
+    // so a returning reader is recognised across days. Everyone else is still
+    // counted, without cookies: identity is then a daily hash computed on
+    // PostHog's servers, and the project setting "Cookieless server hash mode"
+    // must be ON or those events are dropped. opt_out_capturing_by_default is
+    // what makes "has not answered yet" count as cookieless; on its own,
+    // "on_reject" captures nothing until the visitor answers.
+    cookieless_mode: "on_reject",
+    opt_out_capturing_by_default: true,
     person_profiles: "never",
+    // The PostHog project has session replay on, and it would start for
+    // visitors with cookies. The notice does not mention replay, so keep it off.
+    disable_session_recording: true,
     autocapture: false,
     capture_pageleave: true,
     // Frontend error visibility — nothing else reports browser errors, least
@@ -56,6 +64,10 @@ if (POSTHOG_KEY) {
       posthog.captureException(error, props);
     },
   );
+  registerAnalyticsConsent((granted) => {
+    if (granted) posthog.opt_in_capturing({ captureEventName: false });
+    else posthog.opt_out_capturing();
+  });
 }
 
 if (CLARITY_PROJECT_ID) {

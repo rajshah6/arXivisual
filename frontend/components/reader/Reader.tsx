@@ -85,7 +85,7 @@ export function Reader({
   const videoRef = useRef<HTMLVideoElement>(null);
   const sectionsRef = useRef<HTMLDetailsElement>(null);
   // What to do once the next video has metadata: start it, and where.
-  const intentRef = useRef<{ key: string; play: boolean; at: number } | null>(null);
+  const intentRef = useRef<{ key: string; play: boolean; frac: number } | null>(null);
   // One automatic reload per source: the video host occasionally answers 429
   // under load and <video> surfaces that as a permanent error otherwise.
   const retriedForUrl = useRef<string | null>(null);
@@ -191,8 +191,11 @@ export function Reader({
 
       videoRef.current?.pause();
       const known = target.scene ? (durations[target.scene.url] ?? 0) : 0;
-      const at = (opts.at ?? 0) * known;
-      intentRef.current = target.scene ? { key: target.key, play: opts.play, at } : null;
+      const frac = opts.at ?? 0;
+      const at = frac * known;
+      // The fraction, not seconds: a scene that has not been measured yet
+      // still starts where it was clicked once its length is known.
+      intentRef.current = target.scene ? { key: target.key, play: opts.play, frac } : null;
       setCurrentKey(target.key);
       setPlayback({
         key: target.key,
@@ -308,13 +311,16 @@ export function Reader({
               preload="metadata"
               muted={muted}
               controls={isFullscreen}
-              onPlay={() =>
+              onPlay={() => {
+                // Remember which stop this is: videos that arrive while it
+                // plays must not shift the selection out from under it.
+                setCurrentKey(stopKey);
                 setPlayback((p) => ({
                   key: stopKey,
                   phase: "playing",
                   time: p.key === stopKey ? p.time : 0,
-                }))
-              }
+                }));
+              }}
               onPause={(e) => {
                 if (e.currentTarget.ended) return;
                 setPlayback((p) =>
@@ -337,7 +343,9 @@ export function Reader({
                 const intent = intentRef.current;
                 if (intent && intent.key === stopKey) {
                   intentRef.current = null;
-                  if (intent.at > 0) v.currentTime = Math.min(intent.at, v.duration || intent.at);
+                  if (intent.frac > 0 && Number.isFinite(v.duration) && v.duration > 0) {
+                    v.currentTime = intent.frac * v.duration;
+                  }
                   if (intent.play) {
                     v.play().catch(() =>
                       setPlayback((p) => (p.key === stopKey ? { ...p, phase: "idle" } : p)),
@@ -421,7 +429,7 @@ export function Reader({
                   className="btn btn-secondary mt-5"
                   onClick={() => {
                     retriedForUrl.current = null;
-                    intentRef.current = { key: stopKey, play: true, at: 0 };
+                    intentRef.current = { key: stopKey, play: true, frac: 0 };
                     setPlayback({ key: stopKey, phase: "loading", time: 0 });
                     videoRef.current?.load();
                   }}

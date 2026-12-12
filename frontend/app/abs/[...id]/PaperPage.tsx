@@ -378,6 +378,15 @@ export function PaperPage({
     return () => clearInterval(refetchInterval);
   }, [missingVideoCount, arxivId]);
 
+  // The paper the reader shows: the finished one, or its text while the
+  // animations are still rendering.
+  const readerPaper =
+    state.type === "ready"
+      ? state.paper
+      : state.type === "processing"
+        ? (state.paperPreview ?? null)
+        : null;
+
   return (
     <main className="flex min-h-dvh flex-col">
       <SiteHeader arxivUrl={arxivId ? absUrl : undefined} />
@@ -398,21 +407,19 @@ export function PaperPage({
           <ProcessingState status={state.status} notifier={notifier} />
         )}
 
-        {/* Progressive reading: paper text is in the DB — show the real
-            reader now; videos pop into their sections as renders finish. */}
-        {state.type === "processing" && state.paperPreview && (
-          <>
-            <Reader paper={state.paperPreview} absUrl={absUrl} rendering />
-            <ProcessingNotice status={state.status} notifier={notifier} />
-          </>
-        )}
-
         {state.type === "error" && <ErrorState message={state.message} onRetry={loadPaper} />}
 
-        {state.type === "ready" && (
+        {/* Progressive reading: paper text is in the DB — show the real
+            reader now; videos pop into their sections as renders finish.
+            It is the same Reader before and after the last render lands, so
+            the chapter someone is on and what is playing survive completion. */}
+        {readerPaper && (
           <>
-            {state.notice && <NoticeBanner notice={state.notice} />}
-            <Reader paper={state.paper} absUrl={absUrl} />
+            {state.type === "ready" && state.notice && <NoticeBanner notice={state.notice} />}
+            <Reader paper={readerPaper} absUrl={absUrl} rendering={state.type === "processing"} />
+            {state.type === "processing" && (
+              <ProcessingNotice status={state.status} notifier={notifier} />
+            )}
           </>
         )}
       </div>

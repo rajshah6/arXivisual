@@ -7,7 +7,7 @@ import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 import { listPapers } from "@/lib/api";
 import { track } from "@/lib/analytics";
-import { arxivYear, extractArxivId } from "@/lib/arxiv-id";
+import { arxivYear, baseArxivId, extractArxivId } from "@/lib/arxiv-id";
 import { plural, shortAuthors } from "@/lib/format";
 import type { PaperSummary } from "@/lib/types";
 
@@ -79,8 +79,12 @@ export default function ExplorePage() {
   const rows: Row[] = useMemo(() => {
     if (state.type !== "ready") return [];
     const now = new Date();
+    // Newest first by the date the day headings show. The API orders by when
+    // a paper was first added, which differs once a paper is processed again.
+    const when = (p: PaperSummary) => new Date(p.processed_at).getTime() || 0;
     return state.papers
       .filter((p) => p.status !== "empty" && p.status !== "stale")
+      .sort((a, b) => when(b) - when(a))
       .map((paper) => ({
         paper,
         haystack: `${paper.title} ${paper.authors.join(" ")} ${paper.paper_id}`.toLowerCase(),
@@ -93,14 +97,20 @@ export default function ExplorePage() {
     [deferredQuery],
   );
   const searching = terms.length > 0;
-  const matches = useMemo(
-    () => (searching ? rows.filter((r) => terms.every((t) => r.haystack.includes(t))) : rows),
-    [rows, terms, searching],
-  );
+  // A pasted link or a versioned id names one paper, listed under its base id.
+  const typedId = searching ? extractArxivId(deferredQuery) : null;
+  const matches = useMemo(() => {
+    if (!searching) return rows;
+    if (typedId) {
+      const base = baseArxivId(typedId).toLowerCase();
+      return rows.filter((r) => r.paper.paper_id.toLowerCase() === base);
+    }
+    return rows.filter((r) => terms.every((t) => r.haystack.includes(t)));
+  }, [rows, terms, searching, typedId]);
   const shown = matches.slice(0, limit);
   // Someone searching for a paper that is not here yet most likely wants it
-  // made: if what they typed is an arXiv id or link, offer exactly that.
-  const typedId = searching ? extractArxivId(deferredQuery) : null;
+  // made: if what they typed is an arXiv id or link, the empty state offers
+  // exactly that.
 
   return (
     <main className="flex min-h-dvh flex-col">

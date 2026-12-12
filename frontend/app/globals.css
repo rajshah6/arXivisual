@@ -60,6 +60,18 @@ body {
   outline-offset: 3px;
   border-radius: 2px;
 }
+/* The exceptions sit here, outside the layers, because a layered rule cannot
+   override the one above. Fields keep their own corner radius. */
+.field:focus-visible {
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+/* Buttons that fill the stage: the stage clips an outline drawn outside
+   them, so the ring sits just inside instead. */
+.stage > button:focus-visible {
+  outline-offset: -6px;
+  border-radius: 0;
+}
 
 @layer components {
   /* ---------- Type ---------- */
@@ -206,10 +218,6 @@ body {
   }
   .field::placeholder {
     color: #7fa9b3;
-  }
-  .field:focus-visible {
-    outline-offset: 2px;
-    border-radius: 6px;
   }
   textarea.field {
     padding-block: 0.75rem;

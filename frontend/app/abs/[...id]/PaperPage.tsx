@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, useCallback, useMemo, useRef, use } from "react";
 import { Reader } from "@/components/reader/Reader";
+import { PaperScene, type ScenePhase } from "@/components/reader/PaperScene";
 import { ReaderLoading } from "@/components/reader/ReaderLoading";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
@@ -24,7 +25,7 @@ import {
 const DEMO_JOB_ID = "demo";
 const DEMO_DURATION_MS = 5000;
 const DEMO_TICK_MS = 50;
-const DEMO_HOLD_MS = 800;
+const DEMO_HOLD_MS = 1300;
 const DEMO_STEPS = [
   { label: "Fetching paper from arXiv", at: 0 },
   { label: "Parsing sections and equations", at: 0.2 },
@@ -382,7 +383,7 @@ export function PaperPage({
       <SiteHeader arxivUrl={arxivId ? absUrl : undefined} />
 
       <div className="flex-1">
-        {state.type === "loading" && <ReaderLoading arxivId={arxivId} />}
+        {state.type === "loading" && <ReaderLoading />}
 
         {state.type === "not_found" && (
           <NotFoundState
@@ -394,7 +395,7 @@ export function PaperPage({
         )}
 
         {state.type === "processing" && !state.paperPreview && (
-          <ProcessingState arxivId={arxivId} status={state.status} notifier={notifier} />
+          <ProcessingState status={state.status} notifier={notifier} />
         )}
 
         {/* Progressive reading: paper text is in the DB — show the real
@@ -593,17 +594,19 @@ function NotifyButton({
 }
 
 /**
- * The wait. Five to ten minutes is long enough that the screen has to answer
- * three questions at a glance: what is happening now, how far along it is,
- * and whether it is safe to leave. The track is the reader's scene scrubber
- * with the three pipeline phases as its scenes.
+ * The wait. Five to ten minutes is long enough that the screen has to be
+ * worth watching and has to answer three questions at a glance: what is
+ * happening now, how far along it is, and whether it is safe to leave.
+ *
+ * It is laid out as the reader it is about to become. The stage shows the
+ * paper turning into the stuff of the animations (see PaperScene), following
+ * the real pipeline phase; the track under it is the reader's scene scrubber
+ * with the three phases as its scenes.
  */
 function ProcessingState({
-  arxivId,
   status,
   notifier,
 }: {
-  arxivId: string;
   status: ProcessingStatus;
   notifier: ReturnType<typeof useCompletionNotifier>;
 }) {
@@ -613,92 +616,95 @@ function ProcessingState({
     ? PIPELINE_PHASES.length - 1
     : PIPELINE_PHASES.findIndex((phase) => p < phase.end);
   const current = PIPELINE_PHASES[currentIndex];
-  const isRendering = p >= 0.75;
-  const videosKnown = isRendering && status.sections_total > 0;
+  const videosKnown = p >= 0.75 && status.sections_total > 0;
   const isDemo = status.job_id === DEMO_JOB_ID;
+  const scenePhase: ScenePhase = finished
+    ? "done"
+    : (["reading", "writing", "rendering"] as const)[currentIndex];
+  const step = status.current_step || "Starting";
 
   return (
-    <StateScreen arxivId={arxivId} headline={finished ? "Almost ready" : current.headline}>
-      <p className="mt-6 max-w-[54ch] text-[17px] leading-relaxed text-copy">{current.detail}</p>
-
-      <div
-        role="progressbar"
-        aria-label="Progress"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(p * 100)}
-        aria-valuetext={`${current.label}, ${Math.round(p * 100)} percent`}
-        className="timeline pointer-events-none mt-12 sm:mt-16"
-      >
-        {PIPELINE_PHASES.map((phase, i) => {
-          const within = Math.max(0, Math.min(1, (p - phase.start) / (phase.end - phase.start)));
-          return (
-            <div
-              key={phase.label}
-              className="timeline-seg"
-              data-played={within >= 1}
-              style={{ flexGrow: phase.estSeconds }}
-            >
-              {i === currentIndex && !finished && (
-                <>
-                  <span
-                    className="timeline-fill"
-                    style={{ width: `${within * 100}%`, transition: isDemo ? "width 80ms linear" : "width 900ms ease-out" }}
-                  />
-                  <span
-                    className="playhead playhead-live"
-                    style={{ left: `${within * 100}%`, transition: isDemo ? "left 80ms linear" : "left 900ms ease-out" }}
-                  />
-                </>
-              )}
-            </div>
-          );
-        })}
+    <div>
+      <div className="shell pb-5 pt-1 sm:pt-3">
+        <h1 className="title max-w-[44ch] text-[clamp(21px,2.2vw,29px)]">
+          {finished ? "Almost ready" : current.headline}
+        </h1>
+        <p className="mt-1.5 text-[15px] text-quiet">{finished ? "Opening the paper." : current.detail}</p>
       </div>
 
-      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[15px]">
-        <p className="text-ink">{status.current_step || "Starting"}</p>
-        <p className="tabular text-quiet">
-          {finished || isDemo ? "" : formatTimeLeft(estimateSecondsLeft(status))}
-        </p>
-      </div>
-
-      <ol className="mt-10 max-w-[560px] sm:mt-14">
-        {PIPELINE_PHASES.map((phase, i) => {
-          const done = p >= phase.end;
-          const now = i === currentIndex && !done;
-          return (
-            <li
-              key={phase.label}
-              aria-current={now ? "step" : undefined}
-              className="rule grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-baseline gap-x-1 py-3 text-[15px] first:border-t-0"
-            >
-              <span className={`tabular ${now ? "text-yellow" : "text-faint"}`}>{i + 1}</span>
-              <span className={now ? "text-white" : done ? "text-quiet" : "text-faint"}>
-                {phase.label}
-              </span>
-              <span className={`tabular pl-3 text-sm ${now ? "text-yellow" : "text-faint"}`}>
-                {done
-                  ? "Done"
-                  : now
-                    ? i === 2 && videosKnown
-                      ? `${status.sections_completed} of ${status.sections_total} rendered`
-                      : "Now"
-                    : ""}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-
-      {/* Notify: lets people safely tab away during the wait. A demo run is
-          over in five seconds, so there is nothing to be notified about. */}
-      {!isDemo && (
-        <div className="mt-8">
-          <NotifyButton notifier={notifier} />
+      <div className="stage-wrap">
+        <div className="stage">
+          <PaperScene
+            phase={scenePhase}
+            done={status.sections_completed}
+            total={status.sections_total}
+            quick={isDemo}
+          />
         </div>
-      )}
-    </StateScreen>
+      </div>
+
+      <div className="shell mt-3 sm:mt-4">
+        <div
+          role="progressbar"
+          aria-label="Progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(p * 100)}
+          aria-valuetext={`${current.label}, ${Math.round(p * 100)} percent`}
+          className="timeline pointer-events-none"
+        >
+          {PIPELINE_PHASES.map((phase, i) => {
+            const within = Math.max(0, Math.min(1, (p - phase.start) / (phase.end - phase.start)));
+            return (
+              <div
+                key={phase.label}
+                className="timeline-seg"
+                data-played={within >= 1}
+                style={{ flexGrow: phase.estSeconds }}
+              >
+                {i === currentIndex && !finished && (
+                  <>
+                    <span
+                      className="timeline-fill"
+                      style={{
+                        width: `${within * 100}%`,
+                        transition: isDemo ? "width 80ms linear" : "width 900ms ease-out",
+                      }}
+                    />
+                    <span
+                      className="playhead playhead-live"
+                      style={{
+                        left: `${within * 100}%`,
+                        transition: isDemo ? "left 80ms linear" : "left 900ms ease-out",
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[15px]">
+          <p className="tabular text-ink">
+            {videosKnown && !finished
+              ? `${step}, ${status.sections_completed} of ${status.sections_total}`
+              : step}
+          </p>
+          <p className="tabular text-quiet">
+            {finished || isDemo ? "" : formatTimeLeft(estimateSecondsLeft(status))}
+          </p>
+        </div>
+
+        {/* Notify: lets people safely tab away during the wait. A demo run is
+            over in five seconds, so there is nothing to be notified about. */}
+        {!isDemo && (
+          <div className="mt-7">
+            <NotifyButton notifier={notifier} />
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

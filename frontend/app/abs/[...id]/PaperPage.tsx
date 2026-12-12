@@ -10,12 +10,41 @@ import { TURNSTILE_ACTION, TurnstileWidget, isTurnstileConfigured, turnstileCDat
 import type { Paper, ProcessingStatus } from "@/lib/types";
 import { isArxivId, normalizeArxivId } from "@/lib/arxiv-id";
 import { track } from "@/lib/analytics";
+import { DEMO_PAPER_IDS, getDemoPaper } from "@/lib/mock-data";
 import {
   getPaper,
   processArxivPaper,
   getProcessingStatus,
   toProcessingStatus,
 } from "@/lib/api";
+
+// The three demo papers are bundled with the site and need no processing.
+// They still open with a short simulated run, so a first-time visitor sees
+// what happens to a paper before the result appears.
+const DEMO_JOB_ID = "demo";
+const DEMO_DURATION_MS = 5000;
+const DEMO_TICK_MS = 50;
+const DEMO_HOLD_MS = 800;
+const DEMO_STEPS = [
+  { label: "Fetching paper from arXiv", at: 0 },
+  { label: "Parsing sections and equations", at: 0.2 },
+  { label: "Analyzing concepts for visualization", at: 0.4 },
+  { label: "Generating animations", at: 0.6 },
+  { label: "Rendering videos", at: 0.8 },
+];
+
+function demoStatus(progress: number, total: number): ProcessingStatus {
+  let step = DEMO_STEPS[0].label;
+  for (const s of DEMO_STEPS) if (progress >= s.at) step = s.label;
+  return {
+    job_id: DEMO_JOB_ID,
+    status: "processing",
+    progress,
+    sections_completed: Math.floor(progress * total),
+    sections_total: total,
+    current_step: progress >= 1 ? "Complete" : step,
+  };
+}
 
 /** Sections with a playable video — same meaning as the gallery's visualization_count. */
 function countVideos(paper: Paper): number {
@@ -137,6 +166,12 @@ export function PaperPage({
       return;
     }
 
+    if (DEMO_PAPER_IDS.has(arxivId)) {
+      const total = getDemoPaper(arxivId)?.sections.length ?? 5;
+      setState({ type: "processing", status: demoStatus(0, total) });
+      return;
+    }
+
     try {
       const paper = await getPaper(arxivId);
       if (paper) {
@@ -192,6 +227,33 @@ export function PaperPage({
       setStartingJob(false);
     }
   }, [arxivId, startingJob]);
+
+  // Demo run: progress goes 0 to 100% over five seconds, holds for a beat on
+  // "Almost ready", then the paper opens.
+  const demoRunning = state.type === "processing" && state.status.job_id === DEMO_JOB_ID;
+  const demoTotal = demoRunning ? state.status.sections_total : 0;
+  useEffect(() => {
+    if (!demoRunning) return;
+
+    const startedAt = Date.now();
+    let hold: ReturnType<typeof setTimeout> | undefined;
+    const timer = setInterval(() => {
+      const progress = Math.min((Date.now() - startedAt) / DEMO_DURATION_MS, 1);
+      setState({ type: "processing", status: demoStatus(progress, demoTotal) });
+      if (progress < 1) return;
+
+      clearInterval(timer);
+      hold = setTimeout(async () => {
+        const paper = await getPaper(arxivId);
+        if (paper) setState({ type: "ready", paper });
+      }, DEMO_HOLD_MS);
+    }, DEMO_TICK_MS);
+
+    return () => {
+      clearInterval(timer);
+      if (hold) clearTimeout(hold);
+    };
+  }, [demoRunning, demoTotal, arxivId]);
 
   // Status polling. 2 s for the first ~30 s so "Starting…"
   // feels live, then 5 s: a paper takes 5–10 min, and at a flat 2 s this poll
@@ -553,6 +615,7 @@ function ProcessingState({
   const current = PIPELINE_PHASES[currentIndex];
   const isRendering = p >= 0.75;
   const videosKnown = isRendering && status.sections_total > 0;
+  const isDemo = status.job_id === DEMO_JOB_ID;
 
   return (
     <StateScreen arxivId={arxivId} headline={finished ? "Almost ready" : current.headline}>
@@ -580,11 +643,11 @@ function ProcessingState({
                 <>
                   <span
                     className="timeline-fill"
-                    style={{ width: `${within * 100}%`, transition: "width 900ms ease-out" }}
+                    style={{ width: `${within * 100}%`, transition: isDemo ? "width 80ms linear" : "width 900ms ease-out" }}
                   />
                   <span
                     className="playhead playhead-live"
-                    style={{ left: `${within * 100}%`, transition: "left 900ms ease-out" }}
+                    style={{ left: `${within * 100}%`, transition: isDemo ? "left 80ms linear" : "left 900ms ease-out" }}
                   />
                 </>
               )}
@@ -595,7 +658,9 @@ function ProcessingState({
 
       <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[15px]">
         <p className="text-ink">{status.current_step || "Starting"}</p>
-        <p className="tabular text-quiet">{finished ? "" : formatTimeLeft(estimateSecondsLeft(status))}</p>
+        <p className="tabular text-quiet">
+          {finished || isDemo ? "" : formatTimeLeft(estimateSecondsLeft(status))}
+        </p>
       </div>
 
       <ol className="mt-10 max-w-[560px] sm:mt-14">
@@ -626,10 +691,13 @@ function ProcessingState({
         })}
       </ol>
 
-      {/* Notify: lets people safely tab away during the wait */}
-      <div className="mt-8">
-        <NotifyButton notifier={notifier} />
-      </div>
+      {/* Notify: lets people safely tab away during the wait. A demo run is
+          over in five seconds, so there is nothing to be notified about. */}
+      {!isDemo && (
+        <div className="mt-8">
+          <NotifyButton notifier={notifier} />
+        </div>
+      )}
     </StateScreen>
   );
 }

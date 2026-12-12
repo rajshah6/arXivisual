@@ -67,7 +67,7 @@ export function extractArxivId(inputRaw: string): string | null {
   if (isArxivId(input)) return input;
 
   const abs = input.match(/arxiv\.org\/abs\/([^?\s#]+)/i);
-  const pdf = input.match(/arxiv\.org\/pdf\/([^?\s#]+?)(?:\.pdf)?$/i);
+  const pdf = input.match(/arxiv\.org\/pdf\/([^?\s#]+?)(?:\.pdf)?(?=$|[?#\s])/i);
   const captured = abs?.[1] ?? pdf?.[1];
   if (!captured) return null;
 

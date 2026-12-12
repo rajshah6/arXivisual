@@ -183,7 +183,12 @@ export function Reader({
       if (target.key === stopKey) {
         const v = videoRef.current;
         if (v && target.scene) {
-          if (opts.at !== undefined) seekTo(opts.at * (v.duration || 0));
+          if (opts.at !== undefined) {
+            // A seek that lands before the metadata does replaces the one
+            // still waiting for it.
+            if (intentRef.current?.key === stopKey) intentRef.current.frac = opts.at;
+            seekTo(opts.at * (v.duration || 0));
+          }
           if (opts.play && (v.paused || v.ended)) void v.play().catch(() => {});
         }
         return;

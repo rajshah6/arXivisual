@@ -43,6 +43,34 @@ export default function ExplorePage() {
   const [state, setState] = useState<ExploreState>({ type: "loading" });
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
+  // The day "Today" and "Yesterday" are measured from. It moves on at local
+  // midnight and when the tab comes back, so a page left open stays right.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const refresh = () =>
+      setNow((prev) => {
+        const next = new Date();
+        return next.toDateString() === prev.toDateString() ? prev : next;
+      });
+    let timer: number | undefined;
+    const arm = () => {
+      const t = new Date();
+      const midnight = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1).getTime();
+      timer = window.setTimeout(() => {
+        refresh();
+        arm();
+      }, midnight - t.getTime() + 1000);
+    };
+    arm();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
   const deferredQuery = useDeferredValue(query);
 
   // setState only happens in the fetch's async callbacks, so the mount effect
@@ -78,7 +106,6 @@ export default function ExplorePage() {
   // (failed or stranded runs); listing them sends readers to empty pages.
   const rows: Row[] = useMemo(() => {
     if (state.type !== "ready") return [];
-    const now = new Date();
     // Newest first by the date the day headings show. The API orders by when
     // a paper was first added, which differs once a paper is processed again.
     const when = (p: PaperSummary) => new Date(p.processed_at).getTime() || 0;
@@ -90,7 +117,7 @@ export default function ExplorePage() {
         haystack: `${paper.title} ${paper.authors.join(" ")} ${paper.paper_id}`.toLowerCase(),
         day: dayLabel(paper.processed_at, now),
       }));
-  }, [state]);
+  }, [state, now]);
 
   const terms = useMemo(
     () => deferredQuery.toLowerCase().split(/\s+/).filter(Boolean),

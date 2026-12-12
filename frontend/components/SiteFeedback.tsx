@@ -1,18 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { sendSiteFeedback } from "@/lib/api";
 
 /**
- * Compact "suggest a feature / report a problem" box for the paper footer.
- * Collapsed to one line of text until the reader opens it.
+ * "Send feedback" in the footer of every page: one link until someone opens
+ * it, then a small form in place. Comments go to the same feedback endpoint
+ * as before and are read as feature requests.
  */
 export function SiteFeedback() {
+  const fieldId = useId();
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
 
-  async function submit() {
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
     const trimmed = comment.trim();
     if (!trimmed || state === "sending") return;
     setState("sending");
@@ -26,49 +29,52 @@ export function SiteFeedback() {
 
   if (state === "sent") {
     return (
-      <p className="text-sm text-white/30">
-        Thanks — your suggestion landed. It genuinely shapes what gets built next.
+      <p role="status" className="shrink-0 text-ink">
+        Feedback sent. Thank you.
       </p>
     );
   }
 
   if (!open) {
     return (
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="text-sm text-white/30 underline decoration-white/20 underline-offset-4 transition hover:text-white/60"
-      >
-        Wish this did something it doesn&apos;t? Suggest a feature
+      <button type="button" onClick={() => setOpen(true)} className="link shrink-0 cursor-pointer text-left">
+        Send feedback
       </button>
     );
   }
 
   return (
-    <div className="w-full max-w-md space-y-2">
+    <form onSubmit={submit} className="w-full sm:max-w-sm">
+      <label htmlFor={fieldId} className="block text-ink">
+        What should arXivisual do better?
+      </label>
       <textarea
+        id={fieldId}
         value={comment}
         onChange={(e) => setComment(e.target.value)}
         rows={3}
         maxLength={2000}
-        placeholder="What should arXivisual do better? A feature, a paper type it struggles with, anything."
-        className="w-full resize-none rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-sm text-white/80 placeholder:text-white/25 focus:border-white/[0.2] focus:outline-none"
+        autoFocus
+        placeholder="A missing feature, a paper it handled badly, anything."
+        className="field mt-2"
       />
-      <div className="flex items-center gap-3">
+      <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
-          type="button"
-          onClick={submit}
+          type="submit"
           disabled={!comment.trim() || state === "sending"}
-          className="rounded-lg border border-white/[0.1] bg-white/[0.06] px-3 py-1.5 text-sm text-white/70 transition hover:bg-white/[0.12] disabled:opacity-40"
+          className="btn btn-primary btn-small"
         >
-          {state === "sending" ? "Sending…" : "Send"}
+          {state === "sending" ? "Sending" : "Send feedback"}
+        </button>
+        <button type="button" onClick={() => setOpen(false)} className="nav-link cursor-pointer">
+          Cancel
         </button>
         {state === "error" && (
-          <span className="text-xs text-[#f27066]">
-            Couldn&apos;t send — try again in a moment.
+          <span role="alert" className="text-red">
+            That didn&apos;t send. Try again in a moment.
           </span>
         )}
       </div>
-    </div>
+    </form>
   );
 }

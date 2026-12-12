@@ -1,48 +1,24 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
-import { PlaceholdersAndVanishInput } from "@/components/ui/placeholders-and-vanish-input";
-import { MosaicBackground } from "@/components/ui/mosaic-background";
-import { ShardField } from "@/components/ui/glass-shard";
-import { GlassCard } from "@/components/ui/glass-card";
-
-function extractArxivId(inputRaw: string): string | null {
-  const input = inputRaw.trim();
-  if (!input) return null;
-
-  const directNew = input.match(/^\d{4}\.\d{4,5}(v\d+)?$/i);
-  if (directNew) return directNew[0];
-
-  const directOld = input.match(/^[a-z-]+(\.[a-z]{2})?\/\d{7}(v\d+)?$/i);
-  if (directOld) return directOld[0];
-
-  const urlAbs = input.match(/arxiv\.org\/abs\/([^?\s#]+)/i);
-  if (urlAbs?.[1]) return decodeURIComponent(urlAbs[1]).replace(/\/$/, "");
-
-  const urlPdf = input.match(/arxiv\.org\/pdf\/([^?\s#]+?)(?:\.pdf)?$/i);
-  if (urlPdf?.[1]) return decodeURIComponent(urlPdf[1]).replace(/\/$/, "");
-
-  return null;
-}
-
-const placeholders = [
-  "Paste an arXiv URL or ID...",
-  "1706.03762 (Attention Is All You Need)",
-  "https://arxiv.org/abs/2005.14165",
-  "2303.08774 (GPT-4 Technical Report)",
-  "1810.04805 (BERT)",
-];
+import { SiteFooter } from "@/components/SiteFooter";
+import { SiteHeader } from "@/components/SiteHeader";
+import { PauseIcon, PlayIcon } from "@/components/icons";
+import { extractArxivId } from "@/lib/arxiv-id";
+import { FEATURED, HERO_SCENE } from "@/lib/featured";
+import { formatClock, plural } from "@/lib/format";
 
 export default function Home() {
   const router = useRouter();
+  const fieldId = useId();
+  const hintId = useId();
   const [value, setValue] = useState("");
   const [touched, setTouched] = useState(false);
 
   const parsedId = useMemo(() => extractArxivId(value), [value]);
-  const canSubmit = Boolean(parsedId);
+  const invalid = touched && !parsedId;
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -52,220 +28,198 @@ export default function Home() {
   }
 
   return (
-    <main className="min-h-dvh relative overflow-hidden bg-black">
-      {/* Mosaic background with arXiv logo */}
-      <MosaicBackground showLogo logoYFraction={0.20} />
+    <main className="flex min-h-dvh flex-col">
+      <SiteHeader current="home" />
 
-      {/* Floating glass shards */}
-      <ShardField />
+      <div className="flex-1">
+        <HeroScene />
 
-      {/* Explore the library — floating glass pill, top-right */}
-      <motion.div
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6, delay: 0.4 }}
-        className="fixed top-5 right-5 z-20"
-      >
-        <Link
-          href="/explore"
-          prefetch={false}
-          className="group inline-flex items-center gap-2 rounded-full bg-black/60 backdrop-blur-xl px-4 py-2.5 text-sm text-white/50 border border-white/[0.08] transition-all hover:bg-black/80 hover:text-white/80 hover:border-white/[0.15] shadow-lg shadow-black/30"
-        >
-          <span className="text-white/40 select-none">&#9671;</span>
-          <span>Explore</span>
-          <span className="transition-transform group-hover:translate-x-0.5">&rarr;</span>
-        </Link>
-      </motion.div>
+        <section className="shell mt-10 grid items-end gap-x-16 gap-y-8 sm:mt-14 lg:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)]">
+          <h1 className="display text-[clamp(44px,5.9vw,86px)]">
+            Paste a paper. <br className="hidden sm:block" />
+            Watch it explained.
+          </h1>
 
-      <div className="relative z-10 mx-auto w-full max-w-6xl px-6">
-        {/* ── First viewport: Logo (clear) + search bar below ── */}
-        <section className="min-h-dvh flex flex-col">
-          {/* Spacer — keeps the logo area clear */}
-          <div className="flex-1" />
+          <div className="lg:pb-3">
+            <p className="max-w-[40ch] text-[17px] leading-relaxed text-copy">
+              A short narrated animation for every key idea in an arXiv paper.
+            </p>
 
-          {/* Search area — pinned to lower portion of viewport */}
-          <div className="max-w-4xl mx-auto w-full text-center pb-16 sm:pb-24">
-            {/* Subtitle */}
-            <motion.p
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, delay: 0.5 }}
-              className="text-lg sm:text-xl text-white/40 max-w-2xl mx-auto leading-relaxed font-light"
-            >
-              Paste any arXiv paper. Watch as it turns complex papers
-              into digestible and <span className="text-white/60 font-medium">visually</span> appealing video explanations.
-            </motion.p>
+            <form onSubmit={onSubmit} noValidate className="mt-6 flex flex-col gap-3 sm:flex-row">
+              <label htmlFor={fieldId} className="sr-only">
+                arXiv link or ID
+              </label>
+              <input
+                id={fieldId}
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="arxiv.org/abs/1706.03762"
+                value={value}
+                onChange={(e) => {
+                  setValue(e.target.value);
+                  setTouched(false);
+                }}
+                aria-invalid={invalid || undefined}
+                aria-describedby={hintId}
+                className="field sm:flex-1"
+              />
+              <button type="submit" className="btn btn-primary min-h-12">
+                Visualize paper
+              </button>
+            </form>
 
-            {/* Input Section */}
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, delay: 0.8 }}
-              className="mt-10 max-w-xl mx-auto"
-            >
-              <div className="relative">
-                {/* Decorative brackets */}
-                <div className="absolute -left-4 top-1/2 -translate-y-1/2 text-3xl text-white/10 font-light select-none hidden sm:block">
-                  [
-                </div>
-                <div className="absolute -right-4 top-1/2 -translate-y-1/2 text-3xl text-white/10 font-light select-none hidden sm:block">
-                  ]
-                </div>
-
-                <PlaceholdersAndVanishInput
-                  placeholders={placeholders}
-                  value={value}
-                  onChange={(e) => {
-                    setValue(e.target.value);
-                    setTouched(true);
-                  }}
-                  onSubmit={onSubmit}
-                  disabled={!canSubmit && touched && value.length > 0}
-                />
-              </div>
-
-              {/* Status feedback */}
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 1.0 }}
-                className="mt-4 h-6 text-sm"
-              >
-                {parsedId ? (
-                  <span className="text-[#7dd19b] flex items-center justify-center gap-2">
-                    <span className="text-lg">✓</span>
-                    <span>Detected:{" "}</span>
-                    <span className="font-mono bg-[#7dd19b]/10 px-2 py-0.5 rounded">{parsedId}</span>
-                  </span>
-                ) : touched && value ? (
-                  <span className="text-[#f27066]">
-                    Enter a valid arXiv URL or paper ID
-                  </span>
-                ) : null}
-              </motion.div>
-            </motion.div>
-
-            {/* Quick Examples */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.6, delay: 1.2 }}
-              className="mt-8 flex flex-wrap items-center justify-center gap-3"
-            >
-              <span className="text-sm text-white/30">Try these:</span>
-              {[
-                { id: "1706.03762", label: "Transformers", icon: "◇" },
-                { id: "2005.14165", label: "GPT-3", icon: "◈" },
-                { id: "2303.08774", label: "GPT-4", icon: "◆" },
-              ].map((example) => (
-                <motion.button
-                  key={example.id}
-                  whileHover={{ scale: 1.05, y: -2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setValue(example.id)}
-                  className="group rounded-xl bg-white/[0.04] px-4 py-2.5 text-sm border border-white/[0.08] transition-all hover:bg-white/[0.07] hover:border-white/[0.14]"
-                >
-                  <span className="text-white/40 mr-2">{example.icon}</span>
-                  <span className="text-white/60 font-mono">{example.id}</span>
-                  <span className="text-white/30 ml-2">({example.label})</span>
-                </motion.button>
-              ))}
-            </motion.div>
+            <p id={hintId} aria-live="polite" className="mt-3 min-h-[1.5rem] text-[15px] text-quiet">
+              {invalid ? (
+                <span className="text-red">
+                  {value.trim()
+                    ? "That isn’t an arXiv link or ID."
+                    : "Paste an arXiv link or ID."}
+                </span>
+              ) : parsedId && value.trim() !== parsedId ? (
+                <>
+                  Found arXiv <span className="tabular text-ink">{parsedId}</span>.
+                </>
+              ) : (
+                <>
+                  Or add <span className="text-blue">isual</span> after arxiv in any paper link.
+                </>
+              )}
+            </p>
           </div>
         </section>
 
-        {/* Pro Tip Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, delay: 2.2 }}
-          className="mt-20 max-w-2xl mx-auto"
-        >
-          <GlassCard spotlight className="p-8">
-            <div className="flex items-center gap-4 mb-4">
-              <div className="h-12 w-12 rounded-xl bg-white/[0.06] flex items-center justify-center border border-white/[0.10]">
-                <div
-                  className="h-4 w-4 bg-gradient-to-br from-white/50 to-white/20"
-                  style={{ clipPath: "polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)" }}
-                />
-              </div>
-              <div>
-                <h3 className="font-semibold text-white/90">Pro Tip</h3>
-                <p className="text-sm text-white/40">One edit turns arXiv into arXivisual</p>
-              </div>
-            </div>
-            <div className="space-y-3 text-sm text-white/45 leading-relaxed">
-              <p>
-                If your link starts with{" "}
-                <code className="text-white/60 bg-white/[0.06] px-1.5 py-0.5 rounded text-xs font-mono">
-                  arxiv.org
-                </code>
-                , just add{" "}
-                <code className="text-white/60 bg-white/[0.06] px-1.5 py-0.5 rounded text-xs font-mono">
-                  isual
-                </code>
-                {" "}after{" "}
-                <code className="text-white/60 bg-white/[0.06] px-1.5 py-0.5 rounded text-xs font-mono">
-                  arxiv
-                </code>
-                .
-              </p>
-              <div className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-3">
-                <p className="font-mono text-xs text-white/50">
-                  Before: arxiv.org/abs/1706.03762
-                </p>
-                <p className="font-mono text-xs text-white/70 mt-1">
-                  After:&nbsp;&nbsp;arxivisual.org/abs/1706.03762
-                </p>
-              </div>
-            </div>
-          </GlassCard>
-        </motion.div>
+        <section aria-labelledby="ready" className="shell mt-20 sm:mt-28">
+          <div className="flex items-baseline justify-between gap-6">
+            <h2 id="ready" className="display text-[clamp(28px,3.2vw,40px)]">
+              Ready to watch
+            </h2>
+            <Link href="/explore" prefetch={false} className="link text-[15px]">
+              All papers
+            </Link>
+          </div>
 
-        {/* Footer */}
-        <motion.footer
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.6, delay: 2.4 }}
-          className="mt-20 flex flex-col items-center justify-between gap-4 border-t border-white/[0.06] pt-8 text-sm sm:flex-row"
-        >
-          <div className="flex items-center gap-3 text-white/30">
-            <motion.div
-              animate={{ rotate: 360 }}
-              transition={{ duration: 20, repeat: Infinity, ease: "linear" }}
-              className="h-3 w-3 bg-gradient-to-br from-white/30 to-white/10"
-              style={{ clipPath: "polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)" }}
-            />
-            <span>Visualizing mathematics, one paper at a time</span>
-          </div>
-          <div className="flex items-center gap-4">
-            <a
-              className="rounded-lg px-3 py-1.5 text-white/40 border border-white/[0.06] transition hover:bg-white/[0.04] hover:text-white/60 hover:border-white/[0.12]"
-              href="https://arxiv.org"
-              target="_blank"
-              rel="noreferrer"
-            >
-              arXiv
-            </a>
-            <a
-              className="rounded-lg px-3 py-1.5 text-white/40 border border-white/[0.06] transition hover:bg-white/[0.04] hover:text-white/60 hover:border-white/[0.12]"
-              href="https://www.manim.community/"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Manim
-            </a>
-            <a
-              className="rounded-lg px-3 py-1.5 text-white/40 border border-white/[0.06] transition hover:bg-white/[0.04] hover:text-white/60 hover:border-white/[0.12]"
-              href="https://www.3blue1brown.com/"
-              target="_blank"
-              rel="noreferrer"
-            >
-              3Blue1Brown
-            </a>
-          </div>
-        </motion.footer>
+          <ul className="mt-5 sm:mt-7">
+            {FEATURED.map((paper) => (
+              <li key={paper.id} className="rule">
+                <Link
+                  href={`/abs/${paper.id}`}
+                  prefetch={false}
+                  className="group grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-4 py-4 sm:grid-cols-[176px_minmax(0,1fr)_auto] sm:gap-x-8 sm:py-5"
+                >
+                  {/* Plain <img>: three 5 KB stills do not need the image optimizer. */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={paper.still}
+                    alt=""
+                    width={480}
+                    height={270}
+                    loading="lazy"
+                    className="aspect-video w-full opacity-80 transition-opacity group-hover:opacity-100"
+                  />
+                  <div className="min-w-0">
+                    <h3 className="title text-[clamp(19px,2.3vw,27px)] underline decoration-transparent decoration-1 underline-offset-[5px] transition-colors group-hover:text-white group-hover:decoration-blue">
+                      {paper.title}
+                    </h3>
+                    <p className="mt-1 text-[15px] text-quiet">{paper.byline}</p>
+                    <p className="tabular mt-0.5 text-[15px] text-faint sm:hidden">
+                      {plural(paper.animations, "animation")}, {paper.minutes} min
+                    </p>
+                  </div>
+                  <p className="tabular hidden text-right text-[15px] leading-snug text-quiet sm:block">
+                    {plural(paper.animations, "animation")}
+                    <br />
+                    {paper.minutes} min
+                  </p>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
+
+      <SiteFooter />
     </main>
+  );
+}
+
+/**
+ * One real animation, playing silently across the top of the page. The video
+ * has a pure black background, so on a black page it needs no frame: only the
+ * drawing shows. Its lower quarter is empty in this scene and is cropped off.
+ *
+ * Autoplay is skipped for people who ask for reduced motion, and there is
+ * always a pause button.
+ */
+function HeroScene() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    v.muted = true;
+    v.play().catch(() => {
+      // Autoplay refused (data saver, low power): the poster and the play
+      // button are already there.
+    });
+  }, []);
+
+  function toggle() {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play().catch(() => {});
+    else v.pause();
+  }
+
+  return (
+    <section aria-label="Sample animation" className="fade-in">
+      <div className="hero-scene">
+        <video
+          ref={videoRef}
+          src={HERO_SCENE.src}
+          poster={HERO_SCENE.poster}
+          muted
+          loop
+          playsInline
+          preload="metadata"
+          aria-label={`Animation: ${HERO_SCENE.section}`}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+          onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+        />
+      </div>
+
+      <div className="shell mt-2 flex items-center gap-3 text-[15px] sm:mt-3">
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={playing ? "Pause animation" : "Play animation"}
+          className="icon-btn -ml-2 text-ink"
+        >
+          {playing ? <PauseIcon /> : <PlayIcon className="translate-x-px" />}
+        </button>
+        <p className="min-w-0 truncate text-quiet">
+          <span className="hidden sm:inline">
+            <span className="text-ink">{HERO_SCENE.section}</span>, from{" "}
+          </span>
+          <Link href={`/abs/${HERO_SCENE.paperId}`} prefetch={false} className="link">
+            {HERO_SCENE.paperTitle}
+          </Link>
+        </p>
+        {duration > 0 && (
+          <p className="tabular ml-auto hidden shrink-0 text-quiet sm:block">
+            {formatClock(time)} of {formatClock(duration)}
+          </p>
+        )}
+      </div>
+    </section>
   );
 }

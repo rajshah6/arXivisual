@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
-import { motion } from "framer-motion";
-import { MosaicBackground } from "@/components/ui/mosaic-background";
-import { ShardField } from "@/components/ui/glass-shard";
-import { GlassCard } from "@/components/ui/glass-card";
-import { CardSkeleton } from "@/components/LoadingState";
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useState } from "react";
+import { LoadingLine } from "@/components/LoadingLine";
+import { SiteFooter } from "@/components/SiteFooter";
+import { SiteHeader } from "@/components/SiteHeader";
 import { listPapers } from "@/lib/api";
 import { track } from "@/lib/analytics";
+import { arxivYear, extractArxivId } from "@/lib/arxiv-id";
+import { plural, shortAuthors } from "@/lib/format";
 import type { PaperSummary } from "@/lib/types";
 
 type ExploreState =
@@ -17,24 +17,33 @@ type ExploreState =
   | { type: "ready"; papers: PaperSummary[] }
   | { type: "error"; message: string };
 
-function formatAuthors(authors: string[]): string {
-  if (!authors || authors.length === 0) return "Unknown authors";
-  if (authors.length <= 3) return authors.join(", ");
-  return `${authors.slice(0, 3).join(", ")}, et al.`;
-}
+/** Rows added per "Show more". The library is thousands of papers long;
+ *  rendering all of them at once is neither fast nor useful. */
+const PAGE_SIZE = 30;
 
-function formatDate(iso: string): string | null {
+type Row = { paper: PaperSummary; haystack: string; day: string };
+
+/** "Today", "Yesterday", then the date; the year only once it is not this one. */
+function dayLabel(iso: string, now: Date): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
+  if (Number.isNaN(d.getTime())) return "";
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const daysAgo = Math.round((startOf(now) - startOf(d)) / 86_400_000);
+  if (daysAgo === 0) return "Today";
+  if (daysAgo === 1) return "Yesterday";
   return d.toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
+    month: "long",
     day: "numeric",
+    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
   });
 }
 
 export default function ExplorePage() {
+  const searchId = useId();
   const [state, setState] = useState<ExploreState>({ type: "loading" });
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const deferredQuery = useDeferredValue(query);
 
   // setState only happens in the fetch's async callbacks, so the mount effect
   // never sets state synchronously (initial state is already "loading").
@@ -56,7 +65,6 @@ export default function ExplorePage() {
       });
   }, []);
 
-  // Retry from the error card: show the skeleton grid again, then refetch.
   const retry = useCallback(() => {
     setState({ type: "loading" });
     load();
@@ -68,89 +76,81 @@ export default function ExplorePage() {
 
   // Papers with nothing playable and no job in flight are dead entries
   // (failed or stranded runs); listing them sends readers to empty pages.
-  const visiblePapers =
-    state.type === "ready" ? state.papers.filter((p) => p.status !== "empty" && p.status !== "stale") : [];
+  const rows: Row[] = useMemo(() => {
+    if (state.type !== "ready") return [];
+    const now = new Date();
+    return state.papers
+      .filter((p) => p.status !== "empty" && p.status !== "stale")
+      .map((paper) => ({
+        paper,
+        haystack: `${paper.title} ${paper.authors.join(" ")} ${paper.paper_id}`.toLowerCase(),
+        day: dayLabel(paper.processed_at, now),
+      }));
+  }, [state]);
+
+  const terms = useMemo(
+    () => deferredQuery.toLowerCase().split(/\s+/).filter(Boolean),
+    [deferredQuery],
+  );
+  const searching = terms.length > 0;
+  const matches = useMemo(
+    () => (searching ? rows.filter((r) => terms.every((t) => r.haystack.includes(t))) : rows),
+    [rows, terms, searching],
+  );
+  const shown = matches.slice(0, limit);
+  // Someone searching for a paper that is not here yet most likely wants it
+  // made: if what they typed is an arXiv id or link, offer exactly that.
+  const typedId = searching ? extractArxivId(deferredQuery) : null;
 
   return (
-    <main className="min-h-dvh relative overflow-hidden bg-black">
-      {/* Mosaic background + floating shards — same ambient treatment as home */}
-      <MosaicBackground />
-      <ShardField />
+    <main className="flex min-h-dvh flex-col">
+      <SiteHeader current="papers" />
 
-      {/* Back to home — floating glass pill, top-left (matches reader) */}
-      <motion.div
-        initial={{ opacity: 0, x: -10 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: 0.4 }}
-        className="fixed top-5 left-5 z-50"
-      >
-        <Link
-          href="/"
-          prefetch={false}
-          className="group inline-flex items-center gap-2 rounded-full bg-black/60 backdrop-blur-xl px-4 py-2.5 text-sm text-white/50 border border-white/[0.08] transition-all hover:bg-black/80 hover:text-white/80 hover:border-white/[0.15] shadow-lg shadow-black/30"
-        >
-          <span className="transition-transform group-hover:-translate-x-0.5">&larr;</span>
-          <span className="hidden sm:inline">Back</span>
-        </Link>
-      </motion.div>
+      <div className="shell flex-1 pt-8 sm:pt-16">
+        <div className="grid items-end gap-x-16 gap-y-6 lg:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)]">
+          <h1 className="display text-[clamp(44px,6.4vw,88px)]">All papers</h1>
+          {state.type === "ready" && (
+            <div className="lg:pb-2">
+              <label htmlFor={searchId} className="sr-only">
+                Search papers
+              </label>
+              <input
+                id={searchId}
+                type="search"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Search by title, author or arXiv ID"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setLimit(PAGE_SIZE);
+                }}
+                className="field"
+              />
+            </div>
+          )}
+        </div>
 
-      <div className="relative z-10 mx-auto w-full max-w-6xl px-6 pb-24 pt-24 sm:pt-28">
-        {/* Header */}
-        <motion.header
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="mb-12 text-center"
-        >
-          <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.04] border border-white/[0.08]">
-            <span className="w-2 h-2 rounded-full bg-white/30" />
-            <span className="text-sm text-white/50">The Library</span>
-          </div>
-          <h1 className="mt-6 text-3xl sm:text-4xl lg:text-5xl font-medium text-white/90 leading-tight tracking-tight">
-            Explore Visualized Papers
-          </h1>
-          <p className="mt-4 text-white/40 max-w-xl mx-auto leading-relaxed font-light">
-            Browse papers that have already been turned into{" "}
-            <span className="text-white/60 font-medium">visual</span> scrollytelling
-            explanations. Pick one to dive in.
-          </p>
-        </motion.header>
-
-        {/* Content states */}
-        {state.type === "loading" && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <CardSkeleton key={i} />
-            ))}
-          </div>
-        )}
+        {state.type === "loading" && <LoadingLine label="Loading papers" className="mt-12 sm:mt-16" />}
 
         {state.type === "error" && (
-          <ExploreMessage
-            title="Couldn't load the library"
+          <Message
+            title="The list didn’t load."
             body={state.message}
             action={
-              <button
-                onClick={retry}
-                className="rounded-2xl bg-white/[0.06] px-8 py-4 text-sm font-medium text-white/80 border border-white/[0.10] transition hover:bg-white/[0.10]"
-              >
-                Try Again
+              <button type="button" onClick={retry} className="btn btn-primary">
+                Try again
               </button>
             }
-            accent="error"
           />
         )}
 
         {state.type === "empty" && (
-          <ExploreMessage
-            title="No papers yet"
-            body="Nothing has been visualized so far. Be the first — paste an arXiv paper and watch it come to life."
+          <Message
+            title="No papers yet."
+            body="Paste an arXiv link and yours will be the first."
             action={
-              <Link
-                href="/"
-                prefetch={false}
-                className="rounded-2xl bg-white/[0.08] hover:bg-white/[0.12] px-8 py-4 text-sm font-medium text-white border border-white/[0.15] hover:border-white/[0.25] transition-all"
-              >
+              <Link href="/" prefetch={false} className="btn btn-primary">
                 Visualize a paper
               </Link>
             }
@@ -159,121 +159,123 @@ export default function ExplorePage() {
 
         {state.type === "ready" && (
           <>
-            <motion.p
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.4 }}
-              className="mb-6 text-sm text-white/30"
-            >
-              {visiblePapers.length}{" "}
-              {visiblePapers.length === 1 ? "paper" : "papers"} visualized
-            </motion.p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {visiblePapers.map((paper, i) => (
-                <PaperCard key={paper.paper_id} paper={paper} index={i} />
-              ))}
-            </div>
+            <p aria-live="polite" className="tabular mt-8 text-[15px] text-quiet sm:mt-12">
+              {searching
+                ? matches.length === 0
+                  ? "No matches"
+                  : plural(matches.length, "match", "matches")
+                : plural(rows.length, "paper")}
+            </p>
+
+            {searching && matches.length === 0 && (
+              <div className="mt-6 max-w-[54ch] text-[17px] leading-relaxed text-copy">
+                {typedId ? (
+                  <>
+                    <p>
+                      <span className="tabular text-white">{typedId}</span> hasn&apos;t been
+                      animated yet.
+                    </p>
+                    <Link
+                      href={`/abs/${encodeURIComponent(typedId)}`}
+                      prefetch={false}
+                      className="btn btn-primary mt-5"
+                    >
+                      Visualize paper
+                    </Link>
+                  </>
+                ) : (
+                  <p>Paste the paper&apos;s arXiv ID here to visualize it.</p>
+                )}
+              </div>
+            )}
+
+            <ol className="mt-2">
+              {shown.map((row, i) => {
+                const showDay = !searching && row.day !== "" && row.day !== shown[i - 1]?.day;
+                return (
+                  <li key={row.paper.paper_id}>
+                    {showDay && (
+                      <h2 className={`pb-2 text-[15px] font-semibold text-ink ${i === 0 ? "pt-6" : "pt-10"}`}>
+                        {row.day}
+                      </h2>
+                    )}
+                    <PaperRow paper={row.paper} position={i} />
+                  </li>
+                );
+              })}
+            </ol>
+
+            {matches.length > shown.length && (
+              <div className="rule flex flex-wrap items-center gap-x-6 gap-y-3 pt-6">
+                <button
+                  type="button"
+                  onClick={() => setLimit((n) => n + PAGE_SIZE)}
+                  className="btn btn-secondary"
+                >
+                  Show more papers
+                </button>
+                <p className="tabular text-[15px] text-quiet">
+                  Showing {shown.length.toLocaleString("en-US")} of{" "}
+                  {matches.length.toLocaleString("en-US")}
+                </p>
+              </div>
+            )}
           </>
         )}
       </div>
+
+      <SiteFooter />
     </main>
   );
 }
 
-function PaperCard({ paper, index }: { paper: PaperSummary; index: number }) {
-  const date = formatDate(paper.processed_at);
+function PaperRow({ paper, position }: { paper: PaperSummary; position: number }) {
+  const byline = [shortAuthors(paper.authors), arxivYear(paper.paper_id)].filter(Boolean).join(", ");
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, delay: Math.min(index * 0.05, 0.4), ease: "easeOut" }}
+    // prefetch={false}: each row entering the viewport otherwise fires two
+    // RSC prefetches of the server-rendered paper route — ~300-1,300 extra
+    // server requests per gallery visit (measured 313 for one scroll).
+    <Link
+      href={`/abs/${encodeURIComponent(paper.paper_id)}`}
+      prefetch={false}
+      onClick={() => track("paper_open", { arxiv_id: paper.paper_id, position })}
+      className="group rule grid items-baseline gap-x-10 gap-y-1 py-4 sm:grid-cols-[minmax(0,1fr)_auto]"
     >
-      {/* prefetch={false}: each card entering the viewport otherwise fires two
-          RSC prefetches of the server-rendered paper route — ~300-1,300 extra
-          server requests per gallery visit (measured 313 for one scroll). */}
-      <Link
-        href={`/abs/${encodeURIComponent(paper.paper_id)}`}
-        prefetch={false}
-        onClick={() => track("paper_open", { arxiv_id: paper.paper_id, position: index })}
-        className="block h-full"
-      >
-        <GlassCard animate={false} className="h-full p-6 flex flex-col">
-          {/* Top row: viz badge + arxiv id */}
-          <div className="flex items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] border border-white/[0.08] px-3 py-1 text-xs text-white/50">
-              {paper.status === "processing" ? (
-                <>
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white/50" />
-                  Processing…
-                </>
-              ) : (
-                <>
-                  <span className="text-white/40">&#9671;</span>
-                  {paper.visualization_count}{" "}
-                  {paper.visualization_count === 1 ? "visual" : "visuals"}
-                </>
-              )}
-            </span>
-            <span className="font-mono text-xs text-white/25">{paper.paper_id}</span>
-          </div>
-
-          {/* Title */}
-          <h2 className="mt-5 text-lg font-medium text-white/90 leading-snug tracking-tight line-clamp-3 transition-colors group-hover:text-white">
-            {paper.title}
-          </h2>
-
-          {/* Authors */}
-          <p className="mt-3 text-sm text-white/40 line-clamp-2">
-            {formatAuthors(paper.authors)}
-          </p>
-
-          {/* Footer */}
-          <div className="mt-auto pt-6 flex items-center justify-between text-xs">
-            {date ? (
-              <span className="text-white/25">{date}</span>
-            ) : (
-              <span />
-            )}
-            <span className="inline-flex items-center gap-1 text-white/40 transition-colors group-hover:text-white/70">
-              Read
-              <span className="transition-transform group-hover:translate-x-0.5">&rarr;</span>
-            </span>
-          </div>
-        </GlassCard>
-      </Link>
-    </motion.div>
+      <div className="min-w-0">
+        <h3 className="title text-[clamp(19px,2vw,24px)] underline decoration-transparent decoration-1 underline-offset-[5px] transition-colors group-hover:text-white group-hover:decoration-blue">
+          {paper.title}
+        </h3>
+        {byline && <p className="mt-1 text-[15px] text-quiet">{byline}</p>}
+      </div>
+      <p className="tabular text-[15px] text-faint sm:text-right sm:text-quiet">
+        {paper.status === "processing" ? (
+          <span className="inline-flex items-center gap-2 text-ink">
+            <span aria-hidden className="h-2 w-2 rounded-full bg-yellow" />
+            Rendering now
+          </span>
+        ) : (
+          plural(paper.visualization_count, "animation")
+        )}
+      </p>
+    </Link>
   );
 }
 
-function ExploreMessage({
+function Message({
   title,
   body,
   action,
-  accent,
 }: {
   title: string;
   body: string;
   action?: React.ReactNode;
-  accent?: "error";
 }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="mx-auto max-w-lg text-center py-16"
-    >
-      <div className="rounded-2xl bg-white/[0.04] border border-white/[0.08] p-8 backdrop-blur-sm">
-        <h2
-          className={`text-2xl font-medium ${
-            accent === "error" ? "text-[#f27066]" : "text-white/90"
-          }`}
-        >
-          {title}
-        </h2>
-        <p className="mt-4 text-white/40 leading-relaxed">{body}</p>
-        {action && <div className="mt-8 flex justify-center">{action}</div>}
-      </div>
-    </motion.div>
+    <div className="mt-12 sm:mt-16">
+      <h2 className="title text-[clamp(24px,3vw,34px)]">{title}</h2>
+      <p className="mt-3 max-w-[54ch] text-[17px] leading-relaxed text-copy">{body}</p>
+      {action && <div className="mt-6">{action}</div>}
+    </div>
   );
 }

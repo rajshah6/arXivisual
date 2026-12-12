@@ -1,16 +1,23 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Hanken_Grotesk, Newsreader } from "next/font/google";
 import "./globals.css";
 import { ConsentBar } from "@/components/ConsentBar";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// Two families, clearly different jobs. Newsreader (a text serif with an
+// optical-size axis, so it sharpens up at display sizes) sets headlines and
+// paper titles; it sits naturally beside the Computer Modern in the equations
+// and the serif titles Manim renders. Hanken Grotesk does everything else.
+const newsreader = Newsreader({
+  variable: "--font-newsreader",
   subsets: ["latin"],
+  axes: ["opsz"],
+  display: "swap",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const hanken = Hanken_Grotesk({
+  variable: "--font-hanken",
   subsets: ["latin"],
+  display: "swap",
 });
 
 // PostHog and Microsoft Clarity set cookies only after consent; the bar asks.
@@ -107,10 +114,10 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/icon.png", type: "image/png" },
-      { url: "/icon.png", sizes: "any" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/icon.png", type: "image/png", sizes: "512x512" },
     ],
-    apple: [{ url: "/icon.png", type: "image/png" }],
+    apple: [{ url: "/apple-icon.png", type: "image/png", sizes: "180x180" }],
   },
   alternates: {
     canonical: "https://arxivisual.org",
@@ -142,9 +149,9 @@ export default function RootLayout({
         />
       </head>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-dvh bg-black text-[#e8e8e8]`}
+        className={`${newsreader.variable} ${hanken.variable} antialiased min-h-dvh`}
       >
-        <div className="min-h-dvh">{children}</div>
+        {children}
         {ASK_FOR_COOKIES ? <ConsentBar /> : null}
       </body>
     </html>

@@ -31,3 +31,46 @@ export function isArxivId(id: string): boolean {
 export function baseArxivId(id: string): string {
   return id.replace(/v\d+$/i, "");
 }
+
+/**
+ * Year a paper was submitted, read off its id (2508.19236 -> 2025,
+ * hep-th/9901001 -> 1999). arXiv ids have encoded YYMM since 1991, so this
+ * needs no metadata request. Null when the id is not an arXiv id.
+ */
+export function arxivYear(id: string): number | null {
+  const modern = /^(\d{2})\d{2}\.\d{4,5}/.exec(id);
+  if (modern) return 2000 + Number(modern[1]);
+  const legacy = /\/(\d{2})\d{5}/.exec(id);
+  if (legacy) {
+    const yy = Number(legacy[1]);
+    return yy >= 91 ? 1900 + yy : 2000 + yy;
+  }
+  return null;
+}
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Pull an arXiv id out of whatever was pasted on the landing page: a bare id,
+ * or an abs/ or pdf/ link, with or without a version suffix. Null when
+ * nothing id-shaped is there.
+ */
+export function extractArxivId(inputRaw: string): string | null {
+  const input = inputRaw.trim();
+  if (!input) return null;
+  if (isArxivId(input)) return input;
+
+  const abs = input.match(/arxiv\.org\/abs\/([^?\s#]+)/i);
+  if (abs?.[1]) return decode(abs[1]).replace(/\/$/, "");
+
+  const pdf = input.match(/arxiv\.org\/pdf\/([^?\s#]+?)(?:\.pdf)?$/i);
+  if (pdf?.[1]) return decode(pdf[1]).replace(/\/$/, "");
+
+  return null;
+}

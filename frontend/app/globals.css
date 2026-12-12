@@ -1,218 +1,654 @@
 @import "tailwindcss";
 
-:root {
-  /* Mosaic Fragments - Monochrome Glass Palette */
-  --background: #000000;
-  --foreground: #e8e8e8;
+/* ============================================
+   arXivisual — "Projection"
 
-  /* Glass surfaces */
-  --glass-white: rgba(255, 255, 255, 0.06);
-  --glass-white-hover: rgba(255, 255, 255, 0.10);
-  --glass-border: rgba(255, 255, 255, 0.08);
-  --glass-border-hover: rgba(255, 255, 255, 0.15);
-  --glass-highlight: rgba(255, 255, 255, 0.12);
-
-  /* Accent (used sparingly for interactive elements only) */
-  --accent: #a0a0a0;
-  --accent-hover: #ffffff;
-  --accent-green: #7dd19b;
-  --accent-red: #f27066;
-
-  /* Shard colors */
-  --shard-1: rgba(255, 255, 255, 0.03);
-  --shard-2: rgba(255, 255, 255, 0.05);
-  --shard-3: rgba(255, 255, 255, 0.02);
-
-  /* Typography */
-  --text-primary: #e8e8e8;
-  --text-secondary: rgba(255, 255, 255, 0.55);
-  --text-muted: rgba(255, 255, 255, 0.30);
-}
+   The ground is true black because every Manim render has a pure black
+   background: on #000 a video needs no frame, it simply sits on the page.
+   The accents are Manim's own palette, so the interface and the animations
+   read as one thing. Blue is anything you can act on; yellow is "now" (the
+   playhead, the current scene, keyboard focus) and nothing else.
+   ============================================ */
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  /* next/font sets --font-hanken and --font-newsreader on <body>. They are
+     referenced directly (here and in the classes below) rather than through
+     a :root alias: an alias would be resolved at :root, where they do not
+     exist yet, and silently fall back to system fonts. */
+  --font-sans: var(--font-hanken), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-newsreader), "Iowan Old Style", Georgia, serif;
+
+  --color-ground: #000000;
+  --color-ink: #ededed; /* primary text */
+  --color-copy: #d6d6d6; /* long-form reading text */
+  --color-quiet: #a3a3a3; /* secondary text, 8.3:1 on black */
+  --color-faint: #8a8a8a; /* tertiary text, 5.9:1 on black */
+  --color-rule: #2e2e2e; /* hairlines */
+  --color-track: #3d3d3d; /* unplayed timeline, control borders */
+
+  --color-blue: #58c4dd; /* Manim BLUE: interactive */
+  --color-blue-deep: #0b262d; /* field fill */
+  --color-yellow: #ffff00; /* Manim YELLOW: the playhead, "now" */
+  --color-red: #fc6255; /* Manim RED: errors */
+  --color-green: #83c167; /* Manim GREEN: confirmed */
+}
+
+html {
+  background: #000;
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
-  background: #000000;
-  color: var(--foreground);
-  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  background: #000;
+  color: var(--color-ink);
+  font-family: var(--font-hanken), ui-sans-serif, system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
 }
 
-/* No global smooth scrolling: the reader is an N×200vh scroll track, and
-   animating every programmatic/keyboard scroll across it read as "sluggish".
-   (There are no in-page anchor links that relied on it.) */
-
-/* Glassmorphism card */
-.glass-card {
-  background: rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
+::selection {
+  background: var(--color-blue);
+  color: #000;
 }
 
-.glass-card-hover:hover {
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.14);
+/* One focus treatment everywhere: the playhead colour. */
+:focus-visible {
+  outline: 2px solid var(--color-yellow);
+  outline-offset: 3px;
+  border-radius: 2px;
 }
 
-/* Glass shard animations */
-@keyframes shard-float {
-  0%, 100% { transform: translateY(0) rotate(var(--shard-rotate, 0deg)); }
-  50% { transform: translateY(var(--shard-y, -12px)) rotate(calc(var(--shard-rotate, 0deg) + 3deg)); }
+@layer components {
+  /* ---------- Type ---------- */
+
+  /* Newsreader at display sizes: light, tight, close-set lines. */
+  .display {
+    font-family: var(--font-newsreader), "Iowan Old Style", Georgia, serif;
+    font-weight: 300;
+    letter-spacing: -0.02em;
+    line-height: 1.02;
+    color: #fff;
+    text-wrap: balance;
+  }
+
+  /* Paper and section titles inside lists and articles. */
+  .title {
+    font-family: var(--font-newsreader), "Iowan Old Style", Georgia, serif;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    line-height: 1.18;
+    color: var(--color-ink);
+    text-wrap: balance;
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------- Links ---------- */
+
+  .link {
+    color: var(--color-blue);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
+    transition: color 120ms, text-decoration-color 120ms;
+  }
+  .link:hover {
+    color: #fff;
+    text-decoration-color: currentColor;
+  }
+
+  .nav-link {
+    color: var(--color-quiet);
+    transition: color 120ms;
+  }
+  .nav-link:hover,
+  .nav-link[aria-current="page"] {
+    color: #fff;
+  }
+
+  /* ---------- Buttons ---------- */
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0 1.125rem;
+    border-radius: 6px;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms, border-color 120ms, color 120ms;
+  }
+  .btn:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+
+  .btn-primary {
+    background: #fff;
+    color: #000;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--color-blue);
+  }
+
+  .btn-secondary {
+    border: 1px solid var(--color-track);
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    border-color: var(--color-ink);
+    color: #fff;
+  }
+
+  .btn-small {
+    min-height: 34px;
+    padding: 0 0.75rem;
+    font-size: 14px;
+  }
+
+  /* Round transport button: white disc, black glyph. */
+  .disc {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    background: #fff;
+    color: #000;
+    cursor: pointer;
+    transition: background-color 120ms;
+  }
+  .disc:hover {
+    background: var(--color-blue);
+  }
+
+  .icon-btn {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    color: var(--color-quiet);
+    cursor: pointer;
+    transition: color 120ms;
+  }
+  .icon-btn:hover {
+    color: #fff;
+  }
+
+  /* ---------- Fields ---------- */
+
+  /* Drawn like the Q box in an attention diagram: blue stroke, deep fill. */
+  .field {
+    width: 100%;
+    min-height: 48px;
+    padding: 0 0.875rem;
+    border: 1.5px solid var(--color-blue);
+    border-radius: 6px;
+    background: var(--color-blue-deep);
+    color: #fff;
+    font-size: 16px; /* 16px keeps iOS from zooming on focus */
+    line-height: 1.4;
+  }
+  .field::placeholder {
+    color: #7fa9b3;
+  }
+  .field:focus-visible {
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  textarea.field {
+    padding-block: 0.75rem;
+    resize: vertical;
+  }
+
+  /* ---------- Layout ---------- */
+
+  .shell {
+    width: 100%;
+    max-width: 1240px;
+    margin-inline: auto;
+    padding-inline: 20px;
+  }
+  @media (min-width: 640px) {
+    .shell {
+      padding-inline: 32px;
+    }
+  }
+
+  .rule {
+    border-top: 1px solid var(--color-rule);
+  }
+
+  /* ---------- Timeline ----------
+     Shared by the scene scrubber, the processing screen and every loading
+     state, so "something is running" always looks the same. */
+
+  .timeline {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px; /* generous pointer target around a 4px line */
+  }
+
+  .timeline-seg {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 10px;
+    height: 100%;
+    cursor: pointer;
+    transition: flex-grow 500ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .timeline-seg::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: calc(50% - 2px);
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-track);
+    transition: background-color 120ms;
+  }
+  .timeline-seg:hover::before {
+    background: #5a5a5a;
+  }
+  .timeline-seg[data-played="true"]::before {
+    background: var(--color-ink);
+  }
+
+  .timeline-fill {
+    position: absolute;
+    left: 0;
+    top: calc(50% - 2px);
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-ink);
+  }
+
+  .playhead {
+    position: absolute;
+    top: 50%;
+    width: 12px;
+    height: 12px;
+    margin: -6px 0 0 -6px;
+    border-radius: 999px;
+    background: var(--color-yellow);
+  }
+
+  /* A text-only stop on the scrubber: a dot, not a duration. */
+  .timeline-dot {
+    position: relative;
+    flex: none;
+    width: 16px;
+    height: 100%;
+    cursor: pointer;
+  }
+  .timeline-dot::before {
+    content: "";
+    position: absolute;
+    left: calc(50% - 3px);
+    top: calc(50% - 3px);
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--color-track);
+    transition: background-color 120ms;
+  }
+  .timeline-dot:hover::before {
+    background: #5a5a5a;
+  }
+  .timeline-dot[data-played="true"]::before {
+    background: var(--color-ink);
+  }
+  .timeline-dot[aria-current="true"]::before {
+    left: calc(50% - 5px);
+    top: calc(50% - 5px);
+    width: 10px;
+    height: 10px;
+    background: var(--color-yellow);
+  }
+
+  /* Indeterminate: a playhead running an empty line, over and over. */
+  .loading-line {
+    position: relative;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-track);
+  }
+  .loading-line > span {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 35%;
+    border-radius: 2px;
+    background: var(--color-ink);
+    animation: run-line 2.2s cubic-bezier(0.4, 0, 0.3, 1) infinite;
+  }
+  .loading-line > span::after {
+    content: "";
+    position: absolute;
+    right: -6px;
+    top: -4px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--color-yellow);
+  }
+
+  /* The live playhead on the processing screen breathes so a slow phase
+     never looks frozen. */
+  .playhead-live::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 999px;
+    border: 1px solid var(--color-yellow);
+    animation: breathe 2.4s ease-out infinite;
+  }
+
+  /* ---------- Stage ---------- */
+
+  /* 16:9 like the renders, but never taller than the window allows: the
+     black letterbox is invisible on a black page. */
+  .stage {
+    position: relative;
+    width: min(100%, calc((100dvh - 292px) * 16 / 9));
+    min-width: min(100%, 560px);
+    aspect-ratio: 16 / 9;
+    margin-inline: auto;
+    background: #000;
+    overflow: hidden;
+  }
+  .stage video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+  }
+  /* Full-bleed on phones, inside the page margins from there up. */
+  @media (min-width: 640px) {
+    .stage-wrap {
+      max-width: 1240px;
+      margin-inline: auto;
+      padding-inline: 32px;
+    }
+  }
+  .stage:fullscreen {
+    width: 100vw;
+    height: 100vh;
+    aspect-ratio: auto;
+  }
+
+  /* Landing: one animation across the top. The video is drawn larger than
+     its window and top-aligned, so the empty lower quarter of the frame is
+     cropped and the drawing sits centred on the page. */
+  .hero-scene {
+    display: flex;
+    justify-content: center;
+    height: clamp(150px, 25vw, 360px);
+    overflow: hidden;
+  }
+  .hero-scene video {
+    flex: none;
+    height: calc(100% / 0.78);
+    aspect-ratio: 16 / 9;
+    max-width: none;
+    background: #000;
+  }
+
+  /* Phones: the frame is wider than the screen, so the drawing is cropped in
+     from the sides and reads at a useful size instead of as a thumbnail. */
+  @media (max-width: 639px) {
+    .hero-scene {
+      height: 52vw;
+    }
+  }
+
+  /* Reader on a phone held upright: once a scene has been started the player
+     stays at the top of the screen and the text scrolls beneath it. */
+  @media (max-width: 639px) and (orientation: portrait) {
+    .player[data-pinned="true"] {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      padding-bottom: 6px;
+      background: #000;
+      border-bottom: 1px solid var(--color-rule);
+    }
+  }
+
+  /* Fingers need more room than cursors. */
+  @media (pointer: coarse) {
+    .timeline {
+      height: 44px;
+    }
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+    }
+    .btn-small {
+      min-height: 40px;
+    }
+  }
+
+  .fade-in {
+    animation: fade-in 320ms ease-out both;
+  }
+  section.fade-in {
+    animation-duration: 900ms;
+  }
 }
 
-@keyframes shard-shimmer {
-  0%, 100% { opacity: var(--shard-opacity-low, 0.02); }
-  50% { opacity: var(--shard-opacity-high, 0.06); }
-}
-
-/* Spotlight animation */
-@keyframes spotlight {
+@keyframes run-line {
   0% {
-    opacity: 0;
-    transform: translate(-72%, -62%) scale(0.5);
+    width: 0;
+    opacity: 1;
+  }
+  80% {
+    width: 100%;
+    opacity: 1;
   }
   100% {
-    opacity: 1;
-    transform: translate(-50%, -40%) scale(1);
+    width: 100%;
+    opacity: 0;
   }
 }
 
-.animate-spotlight {
-  animation: spotlight 2s ease 0.75s 1 forwards;
+@keyframes breathe {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
 }
 
-/* Custom scrollbar */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---------- Reading text (markdown + KaTeX) ---------- */
+
+.prose-paper {
+  color: var(--color-copy);
+  font-size: 17px;
+  line-height: 1.7;
+  overflow-wrap: break-word;
+}
+.prose-paper > * + * {
+  margin-top: 1.15em;
+}
+.prose-paper strong {
+  color: #fff;
+  font-weight: 600;
+}
+.prose-paper em {
+  font-style: italic;
+}
+.prose-paper h1,
+.prose-paper h2,
+.prose-paper h3,
+.prose-paper h4 {
+  margin-top: 1.9em;
+  color: #fff;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.prose-paper > :first-child {
+  margin-top: 0;
+}
+.prose-paper ul,
+.prose-paper ol {
+  padding-left: 1.3em;
+}
+.prose-paper ul {
+  list-style: disc;
+}
+.prose-paper ol {
+  list-style: decimal;
+}
+.prose-paper li + li {
+  margin-top: 0.4em;
+}
+.prose-paper li::marker {
+  color: var(--color-faint);
+}
+.prose-paper a {
+  color: var(--color-blue);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.prose-paper a:hover {
+  color: #fff;
+}
+.prose-paper blockquote {
+  padding-left: 1.1em;
+  border-left: 1px solid var(--color-track);
+  color: var(--color-quiet);
+}
+.prose-paper code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  color: #fff;
+}
+.prose-paper pre {
+  overflow-x: auto;
+  padding: 0.9em 1.1em;
+  border: 1px solid var(--color-rule);
+  border-radius: 6px;
+  line-height: 1.55;
+}
+.prose-paper table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.prose-paper th,
+.prose-paper td {
+  padding: 0.45em 0.9em 0.45em 0;
+  border-bottom: 1px solid var(--color-rule);
+  text-align: left;
+}
+
+/* Equations are set like the ones in the animations: white, unboxed, a
+   little larger than the text around them. */
+.prose-paper .katex {
+  font-size: 1.06em;
+  color: #fff;
+}
+.prose-paper .katex-display {
+  margin: 1.5em 0;
+  padding: 0.25em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: left;
+}
+.prose-paper .katex-display > .katex {
+  font-size: 1.3em;
+  text-align: left;
+  white-space: nowrap;
+}
+.prose-paper .katex-display > .katex > .katex-html {
+  display: inline-block;
+}
+
+.prose-small {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--color-quiet);
+}
+.prose-small .katex,
+.prose-small strong {
+  color: var(--color-ink);
+}
+
+/* ---------- Scrollbars ---------- */
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
-
 ::-webkit-scrollbar-track {
   background: transparent;
 }
-
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.10);
-  border-radius: 3px;
+  background: #2a2a2a;
+  border: 2px solid #000;
+  border-radius: 999px;
 }
-
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.20);
+  background: #444;
 }
 
-/* Selection styling */
-::selection {
-  background: rgba(255, 255, 255, 0.20);
-  color: white;
-}
-
-/* KaTeX styling for dark theme */
-.katex {
-  color: #d0d0d0;
-  font-size: 1.05em;
-}
-
-/* Inline math styling */
-.markdown-content .katex:not(.katex-display .katex) {
-  color: #c0c0c0;
-  font-size: 1.05em;
-}
-
-/* Display math block styling — prominent, centered, breathing room */
-.markdown-content .katex-display {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin: 2rem -1rem;
-  padding: 1.75rem 2rem;
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
-.markdown-content .katex-display > .katex {
-  text-align: center;
-  color: #e0e0e0;
-}
-
-/* Display math — larger, bolder, and more readable */
-.markdown-content .katex-display .katex {
-  font-size: 1.3em;
-  font-weight: 700;
-}
-
-/* Prevent overflow on small screens */
-.katex-html {
-  white-space: nowrap;
-}
-
-/* Smooth scrollbar for equations */
-.markdown-content .katex-display::-webkit-scrollbar {
-  height: 4px;
-}
-
-.markdown-content .katex-display::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 2px;
-}
-
-.markdown-content .katex-display::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 2px;
-}
-
-.markdown-content .katex-display::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.20);
-}
-
-/* Math colors */
-.katex .mathnormal,
-.katex .mathdefault,
-.katex .mathit {
-  color: inherit;
-}
-
-.katex .mord,
-.katex .mbin,
-.katex .mrel,
-.katex .mopen,
-.katex .mclose,
-.katex .mpunct,
-.katex .minner {
-  color: inherit;
-}
-
-/* Reduced motion */
-@media (prefers-reduced-motion: reduce) {
-  canvas {
-    animation: none;
-  }
-
-  /* Disable section fade-in/slide transitions */
-  [data-section-id] {
-    opacity: 1 !important;
-    transform: none !important;
-    transition: none !important;
-  }
-
-  /* Disable stacked card 3D transforms and transitions */
-  [data-card-index] {
-    transition: none !important;
-  }
-}
-
-/* The cookie consent bar (components/ConsentBar.tsx) spans the bottom on small
-   screens; lift the reader's processing pill above it while it is open. */
+/* While the consent bar is up it would cover the reader's processing notice
+   on phones (both sit at the bottom edge); lift the notice clear of it. From
+   the sm breakpoint the bar is docked bottom-right and nothing overlaps. */
 @media (max-width: 639px) {
   html[data-consent-open] .processing-pill {
-    bottom: 8.5rem;
+    bottom: 9.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* A finished run would read as "done"; park the line part-way instead. */
+  .loading-line > span {
+    animation: none;
+    width: 35%;
+  }
+  .playhead-live::after {
+    display: none;
   }
 }

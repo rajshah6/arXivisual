@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
-import { motion } from "framer-motion";
 import { setAnalyticsConsent } from "@/lib/analytics";
 import {
   getStoredConsent,
@@ -22,7 +21,7 @@ import {
  * doing so after Decline (instrumentation-client.ts).
  *
  * Never blocks the page: a fixed card at the bottom (bottom-right from the
- * sm breakpoint so it does not cover the reader's processing pill), no
+ * sm breakpoint so it does not cover the reader's processing notice), no
  * overlay, no focus trap. Visibility comes through useSyncExternalStore so the server renders
  * nothing (no hydration mismatch) and no state is set inside an effect.
  */
@@ -62,16 +61,13 @@ export function ConsentBar() {
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, delay: 0.8, ease: "easeOut" }}
+    <div
       role="region"
       aria-label="Cookie notice"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-4 sm:justify-end sm:pb-6 sm:pr-6"
+      className="fade-in pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-4 sm:justify-end sm:pb-6 sm:pr-6"
     >
-      <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-3 sm:max-w-md rounded-2xl border border-white/[0.08] bg-black/70 p-4 shadow-lg shadow-black/30 backdrop-blur-xl sm:flex-row sm:items-center sm:gap-5 sm:px-5">
-        <p className="text-sm leading-relaxed text-white/50">
+      <div className="pointer-events-auto flex w-full max-w-md flex-col gap-4 rounded-md border border-track bg-black p-4 sm:flex-row sm:items-center sm:gap-5 sm:px-5">
+        <p className="text-sm leading-relaxed text-quiet">
           {isClarityConfigured() ? (
             <>
               We&apos;d like to use cookies to recognise return visits, and
@@ -81,7 +77,7 @@ export function ConsentBar() {
                 href="https://learn.microsoft.com/clarity/setup-and-installation/clarity-cookies"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-white/70 underline decoration-white/20 underline-offset-4 transition-colors hover:text-white"
+                className="link"
               >
                 What Clarity stores
               </a>
@@ -91,22 +87,14 @@ export function ConsentBar() {
           )}
         </p>
         <div className="flex shrink-0 gap-2">
-          <button
-            type="button"
-            onClick={() => choose("denied")}
-            className="rounded-full border border-white/[0.08] px-4 py-2 text-sm text-white/50 transition-colors hover:bg-white/[0.06] hover:text-white/80"
-          >
+          <button type="button" onClick={() => choose("denied")} className="btn btn-secondary btn-small">
             Decline
           </button>
-          <button
-            type="button"
-            onClick={() => choose("granted")}
-            className="rounded-full border border-white/[0.15] bg-white/[0.10] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/[0.16]"
-          >
+          <button type="button" onClick={() => choose("granted")} className="btn btn-primary btn-small">
             Accept
           </button>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }

@@ -13,9 +13,9 @@ const DOWN_REASONS = [
 type Stage = "vote" | "reason" | "done";
 
 /**
- * Thumbs verdict on one rendered visualization. Every vote is labeled ground
+ * Yes/No verdict on one rendered visualization. Every vote is labeled ground
  * truth for the backend's visual-QA loop, so keep friction minimal: one tap
- * for 👍, one tap + optional reason chip for 👎. A localStorage guard keeps
+ * for Yes, one tap + optional reason for No. A localStorage guard keeps
  * repeat votes from the same browser out of the dataset.
  */
 export function VideoFeedback({ vizId }: { vizId: string }) {
@@ -38,9 +38,9 @@ export function VideoFeedback({ vizId }: { vizId: string }) {
   );
 
   function submitVote(v: "up" | "down", reason?: string) {
-    // Exactly ONE row per user action: a bare 👎 only opens the reason stage,
-    // and the POST fires when that stage resolves (chip or Skip). Sending on
-    // the initial 👎 too would double-count downvotes in the labeled dataset.
+    // Exactly ONE row per user action: a bare No only opens the reason stage,
+    // and the POST fires when that stage resolves (reason or Skip). Sending on
+    // the initial No too would double-count downvotes in the labeled dataset.
     // Fire-and-forget: a lost vote is not worth interrupting reading for.
     sendVideoFeedback(vizId, v, reason).catch(() => {});
     try {
@@ -56,22 +56,22 @@ export function VideoFeedback({ vizId }: { vizId: string }) {
 
   if (stage === "done") {
     return thanked ? (
-      <p className="mt-2 text-[11px] text-white/30">
-        Thanks — this helps improve future renders.
+      <p role="status" className="text-[15px] text-quiet">
+        Thanks. This helps improve future renders.
       </p>
     ) : null;
   }
 
   if (stage === "reason") {
     return (
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className="text-[11px] text-white/30">What went wrong?</span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[15px]">
+        <span className="mr-1 text-quiet">What went wrong?</span>
         {DOWN_REASONS.map((r) => (
           <button
             key={r}
             type="button"
             onClick={() => submitVote("down", r)}
-            className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-white/50 transition hover:bg-white/[0.08] hover:text-white/80"
+            className="btn btn-secondary btn-small"
           >
             {r}
           </button>
@@ -79,7 +79,7 @@ export function VideoFeedback({ vizId }: { vizId: string }) {
         <button
           type="button"
           onClick={() => submitVote("down")}
-          className="px-1.5 py-1 text-[11px] text-white/25 transition hover:text-white/50"
+          className="nav-link ml-1 cursor-pointer"
         >
           Skip
         </button>
@@ -88,23 +88,13 @@ export function VideoFeedback({ vizId }: { vizId: string }) {
   }
 
   return (
-    <div className="mt-2 flex items-center gap-2">
-      <span className="text-[11px] text-white/30">Was this visualization helpful?</span>
-      <button
-        type="button"
-        aria-label="Yes, helpful"
-        onClick={() => submitVote("up")}
-        className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-1 text-[12px] text-white/50 transition hover:bg-white/[0.08] hover:text-white/80"
-      >
-        👍
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-[15px]">
+      <span className="mr-1 text-quiet">Was this animation helpful?</span>
+      <button type="button" onClick={() => submitVote("up")} className="btn btn-secondary btn-small">
+        Yes
       </button>
-      <button
-        type="button"
-        aria-label="No, something is off"
-        onClick={() => setStage("reason")}
-        className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-1 text-[12px] text-white/50 transition hover:bg-white/[0.08] hover:text-white/80"
-      >
-        👎
+      <button type="button" onClick={() => setStage("reason")} className="btn btn-secondary btn-small">
+        No
       </button>
     </div>
   );

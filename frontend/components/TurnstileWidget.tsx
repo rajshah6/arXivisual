@@ -123,7 +123,7 @@ export function TurnstileWidget({
     <div>
       <div ref={containerRef} className="min-h-[1px]" />
       {slow && (
-        <p className="mt-2 text-xs text-white/40">
+        <p className="mt-3 max-w-[52ch] text-sm text-quiet">
           Human verification is taking a while to load. If you use a content
           blocker, allow challenges.cloudflare.com and reload.
         </p>

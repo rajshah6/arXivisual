@@ -21,16 +21,20 @@ export default function GlobalError({
     reportError(error, { boundary: "global", digest: error.digest });
   }, [error]);
 
+  // The root layout did not mount, so neither the stylesheet nor the web
+  // fonts are available: everything is inline, on the same black ground.
   return (
     <html lang="en">
-      <body style={{ margin: 0, background: "#000", color: "rgba(255,255,255,0.8)", fontFamily: "system-ui, sans-serif" }}>
-        <div style={{ maxWidth: 560, margin: "0 auto", padding: "96px 24px" }}>
-          <h1 style={{ fontSize: 22, fontWeight: 500 }}>arXivisual hit an error.</h1>
-          <p style={{ opacity: 0.6, fontSize: 14, lineHeight: 1.6 }}>{error.message}</p>
+      <body style={{ margin: 0, background: "#000", color: "#ededed", fontFamily: "system-ui, sans-serif" }}>
+        <div style={{ maxWidth: 640, padding: "96px 24px" }}>
+          <h1 style={{ margin: 0, fontFamily: "Georgia, serif", fontSize: 44, fontWeight: 400, lineHeight: 1.05, color: "#fff" }}>
+            arXivisual hit an error.
+          </h1>
+          <p style={{ margin: "20px 0 0", color: "#a3a3a3", fontSize: 16, lineHeight: 1.6 }}>{error.message}</p>
           <button
             type="button"
             onClick={reset}
-            style={{ marginTop: 24, padding: "10px 20px", borderRadius: 12, border: "1px solid rgba(255,255,255,0.15)", background: "rgba(255,255,255,0.08)", color: "#fff", cursor: "pointer" }}
+            style={{ marginTop: 28, minHeight: 44, padding: "0 18px", borderRadius: 6, border: 0, background: "#fff", color: "#000", fontSize: 15, fontWeight: 600, cursor: "pointer" }}
           >
             Try again
           </button>

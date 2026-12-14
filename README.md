@@ -28,20 +28,23 @@ arXivisual turns any arXiv paper into an interactive scrollytelling page. Paste 
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    A[arXiv paper] --> B[Ingest<br/>fetch + parse sections]
-    B --> C[Analyze<br/>SectionAnalyzer]
-    C --> D[Plan<br/>VisualizationPlanner]
-    D --> E[Generate<br/>ManimGenerator]
-    E --> F{Validation gates<br/>code · spatial · voiceover · render}
-    F -->|feedback, up to 5 attempts| E
-    F -->|pass| G[Render<br/>Manim + TTS voiceover]
-    G --> H[(Cloudflare R2)]
-    H --> I[Scrollytelling reader]
+```text
+ arXiv paper
+      │
+      v
+┌──────────┐    ┌───────────┐    ┌──────────┐    ┌────────────┐
+│  Ingest  │───>│  Analyze  │───>│   Plan   │───>│  Generate  │<─────┐
+└──────────┘    └───────────┘    └──────────┘    └─────┬──────┘      │
+                                                       v             │ retry,
+                                                 ┌────────────┐      │ up to 5×
+                                                 │  Validate  │──────┘
+                                                 └─────┬──────┘
+                                                       │ pass
+                                                       v
+  Scrollytelling reader  <───  Cloudflare R2  <───  Render (Manim + TTS)
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full walkthrough.
+Each paper is fetched and split into sections, analyzed (`SectionAnalyzer`), storyboarded (`VisualizationPlanner`), and turned into Manim code (`ManimGenerator`). The code must pass four validation gates (syntax, spatial layout, narration quality, runtime); failures feed back into generation for up to 5 attempts. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full walkthrough.
 
 ## Tech Stack
 

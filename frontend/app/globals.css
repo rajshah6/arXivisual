@@ -402,31 +402,6 @@ body {
     aspect-ratio: auto;
   }
 
-  /* Landing: one animation across the top. The video is drawn larger than
-     its window and top-aligned, so the empty lower quarter of the frame is
-     cropped and the drawing sits centred on the page. */
-  .hero-scene {
-    display: flex;
-    justify-content: center;
-    height: clamp(150px, 25vw, 360px);
-    overflow: hidden;
-  }
-  .hero-scene video {
-    flex: none;
-    height: calc(100% / 0.78);
-    aspect-ratio: 16 / 9;
-    max-width: none;
-    background: #000;
-  }
-
-  /* Phones: the frame is wider than the screen, so the drawing is cropped in
-     from the sides and reads at a useful size instead of as a thumbnail. */
-  @media (max-width: 639px) {
-    .hero-scene {
-      height: 52vw;
-    }
-  }
-
   /* Reader on a phone held upright: once a scene has been started the player
      stays at the top of the screen and the text scrolls beneath it. */
   @media (max-width: 639px) and (orientation: portrait) {
@@ -456,9 +431,6 @@ body {
 
   .fade-in {
     animation: fade-in 320ms ease-out both;
-  }
-  section.fade-in {
-    animation-duration: 900ms;
   }
 }
 

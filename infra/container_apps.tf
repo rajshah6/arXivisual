@@ -126,6 +126,14 @@ resource "azurerm_container_app" "api" {
       value = var.posthog_api_key
     }
   }
+  # Signs sign-in session tokens (backend/api/auth.py); absent = sign-in off.
+  dynamic "secret" {
+    for_each = var.auth_session_secret != "" ? [1] : []
+    content {
+      name  = "auth-session-secret"
+      value = var.auth_session_secret
+    }
+  }
 
   template {
     min_replicas = 1
@@ -230,9 +238,11 @@ resource "azurerm_container_app" "api" {
       # Admission control (see backend/api/throttle.py). A crawler ran ~250
       # new papers/day through the defaults in Sept 2026 by spoofing the
       # per-IP header; these bound the blast radius regardless of who shows up.
+      # All four ceilings come from local.admission (bottom of this file),
+      # which has two regimes switched by var.require_sign_in.
       env {
         name  = "RATE_LIMIT_PROCESS_GLOBAL"
-        value = "6"
+        value = tostring(local.admission.global_per_hour)
       }
       # 80 -> 50 (2026-10-21 audit, cap-bound-demand / demand-organic-cap-bound).
       # The cap has been the spend ceiling since Oct 11: exactly 80 accepted on
@@ -256,9 +266,53 @@ resource "azurerm_container_app" "api" {
       # expected demand (~75/day) lands near CA$16/day, under pace; 100 every
       # single day would be ~CA$19.5/day, ~9% over. If the 7-day average of
       # accepted papers passes ~89, set this to 90.
+      #
+      # 100 -> 250 with var.require_sign_in (2026-12-14). The cap stops being
+      # the daily quota everyone races for and becomes a circuit breaker: the
+      # per-person limit moves to the signed-in account (3 new papers per
+      # account per rolling 24 h, backend/api/auth.py), which a cap keyed on
+      # nothing and a limiter keyed on IP could never be. 250 is 2.5x the old
+      # cap. On the Nov 26 cost model a day AT the breaker is ~CA$40.5
+      # (5.5 + 250 x 0.14) against the CA$17.95/day pace; hit every day that
+      # is ~CA$1,230/month, which fires the CA$575 budget's 100% and 150%
+      # mails (budgets.tf) but not the hard stop at 300%. Break-even is still
+      # a SUSTAINED ~89 accepted papers/day, so watch the 7-day average, not
+      # this number. Budget OK from Ajith, relayed by Raj on 2026-12-14.
+      # arxivisual-daily-cap-reached (alerts.tf) mails when the breaker trips.
       env {
         name  = "DAILY_NEW_PAPER_CAP"
-        value = "100"
+        value = tostring(local.admission.daily_cap)
+      }
+      env {
+        name  = "RATE_LIMIT_PROCESS_PER_IP"
+        value = tostring(local.admission.per_ip_per_hour)
+      }
+      env {
+        name  = "RATE_LIMIT_PROCESS_PER_IP_DAILY"
+        value = tostring(local.admission.per_ip_per_day)
+      }
+      # Sign-in (backend/api/auth.py). The client ID is public and is served
+      # to the frontend by GET /api/auth/config, so this is its only home.
+      dynamic "env" {
+        for_each = var.google_client_id != "" ? [1] : []
+        content {
+          name  = "GOOGLE_CLIENT_ID"
+          value = var.google_client_id
+        }
+      }
+      dynamic "env" {
+        for_each = var.auth_session_secret != "" ? [1] : []
+        content {
+          name        = "AUTH_SESSION_SECRET"
+          secret_name = "auth-session-secret"
+        }
+      }
+      dynamic "env" {
+        for_each = var.require_sign_in ? [1] : []
+        content {
+          name  = "REQUIRE_SIGN_IN"
+          value = "1"
+        }
       }
       dynamic "env" {
         for_each = var.turnstile_secret_key != "" ? [1] : []
@@ -782,5 +836,41 @@ resource "azurerm_container_app" "worker" {
         value = "arxivisual-worker"
       }
     }
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Admission ceilings on POST /api/process (backend/api/throttle.py), in two
+# regimes. They are one object so the loose numbers can only be applied
+# together with the thing that makes them safe.
+#
+#   anonymous (require_sign_in = false): what ran until Dec 2026. Nothing
+#     identifies a person, so the global numbers ARE the limit: 100 new papers
+#     a day, 6 an hour, and an address gets 5 an hour / 3 a day (the code
+#     defaults, now stated here).
+#
+#   signed in (require_sign_in = true): each account gets 3 new papers per
+#     rolling 24 h, counted from Postgres. The global numbers become a circuit
+#     breaker that a normal day never reaches, and the per-IP numbers only
+#     have to stop one machine farming accounts — at 3 a day a whole campus
+#     behind one address shared three papers.
+#       daily_cap        250  see the DAILY_NEW_PAPER_CAP comment above
+#       global_per_hour   30  the code default. 250/day is ~10.4/hour on
+#                             average and demand is not flat; 6/hour would
+#                             have become the binding limit instead.
+#       per_ip_per_hour   10  } ~7 accounts' worth a day from one address
+#       per_ip_per_day    20  } before the address itself is held
+# ---------------------------------------------------------------------------
+locals {
+  admission = var.require_sign_in ? {
+    daily_cap       = 250
+    global_per_hour = 30
+    per_ip_per_hour = 10
+    per_ip_per_day  = 20
+    } : {
+    daily_cap       = 100
+    global_per_hour = 6
+    per_ip_per_hour = 5
+    per_ip_per_day  = 3
   }
 }

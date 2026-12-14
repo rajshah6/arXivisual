@@ -181,6 +181,49 @@ locals {
   alert_query_api_5xx = "AppRequests | where toint(ResultCode) >= 500"
 
   alert_query_worker_errors = "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'arxivisual-worker' | where Log_s has 'Traceback' or Log_s has 'Pipeline failed'"
+
+  # api/routes.py logs this (WARNING) for every request it turns away because
+  # DAILY_NEW_PAPER_CAP is used up.
+  alert_query_daily_cap_reached = "ContainerAppConsoleLogs_CL | where Log_s has 'Daily new-paper cap reached'"
+}
+
+# The daily cap as a circuit breaker. Only with require_sign_in: while the cap
+# was the daily quota (100/day, anonymous) it was reached on most days by
+# design and this would have mailed every afternoon. With accounts the cap
+# sits at 2.5x that, so reaching it means either real demand has more than
+# doubled (raise it, or look at the budget) or something is getting past the
+# per-account limit (many new accounts, one address: see the "account=" field
+# on the "Accepted new paper" lines). Stateful like the others: one mail when
+# it trips, one when rejections stop (after UTC midnight, when the cap resets).
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "daily_cap_reached" {
+  count = var.require_sign_in ? 1 : 0
+
+  name                = "arxivisual-daily-cap-reached"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_log_analytics_workspace.main.location
+  scopes              = [azurerm_log_analytics_workspace.main.id]
+  description         = "The API turned new papers away because DAILY_NEW_PAPER_CAP (${local.admission.daily_cap}) is used up for the UTC day. With sign-in required the cap is a circuit breaker, not a quota: check whether demand grew (accepted papers per day, 7-day average vs the ~89/day break-even) or accounts are being farmed (the account= field on 'Accepted new paper' log lines)."
+  severity            = 2
+
+  evaluation_frequency    = "PT15M"
+  window_duration         = "PT15M"
+  auto_mitigation_enabled = true
+
+  criteria {
+    query                   = local.alert_query_daily_cap_reached
+    time_aggregation_method = "Count"
+    operator                = "GreaterThan"
+    threshold               = var.alert_daily_cap_rejections
+
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  action {
+    action_groups = [azurerm_monitor_action_group.main.id]
+  }
 }
 
 resource "azurerm_monitor_scheduled_query_rules_alert_v2" "temporal_fallback" {

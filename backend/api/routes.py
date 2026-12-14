@@ -25,6 +25,7 @@ from ingestion.text_normalize import normalize_display_text, tex_to_text
 from jobs import process_paper_job
 from rendering import extract_scene_name, get_video_path, get_video_url, process_visualization
 
+from . import waitlist
 from .schemas import (
     FeedbackRequest,
     FeedbackResponse,
@@ -207,52 +208,16 @@ async def start_processing(
             )
         recent_jobs.clear(arxiv_id)
 
-    # Admission control — every accepted job spends real LLM + render money,
-    # and this endpoint is public on an open-source codebase, so each layer
-    # below assumes the previous one is being gamed:
-    #   1. durable daily cap (Postgres-backed: the hard spend ceiling) — checked
-    #      first so a capped day doesn't burn a human's single-use Turnstile token
-    #   2. proof-of-humanity (server-verified; direct API scripts never pass)
-    #   3. per-IP hourly + daily, then global sliding windows (in-memory),
-    #      peeked together and recorded only once every layer passes
+    # Verified Temporal traffic reserves a place even when all paid slots
+    # are taken. Keep synchronous refusal for installs without the dispatcher.
     ip = client_ip(http_request)
     # Fingerprint first (the log queries extract it), then request forensics.
     fingerprint = ip_fingerprint(ip)
     client_tag = f"{fingerprint} {request_context(http_request)}"
 
-    now = _utcnow_naive()
-    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    started_today = await queries.count_jobs_created_since(db, day_start)
-    exhausted, retry_after = daily_cap_verdict(started_today, now)
-    if exhausted:
-        logger.warning(
-            "Daily new-paper cap reached (%d) — rejecting %s from client %s",
-            started_today, arxiv_id, client_tag,
-        )
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                "Daily capacity for new papers is used up. Already-visualized "
-                "papers are still available in Explore; new ones resume tomorrow."
-            ),
-            headers={"Retry-After": str(retry_after)},
-        )
-
-    # Durable global window (rolling, jobs-table-counted so every replica sees
-    # the same number). Before Turnstile for the same reason as the daily cap.
-    window_seconds = global_window_seconds()
-    started_in_window = await queries.count_jobs_created_since(db, now - timedelta(seconds=window_seconds))
-    saturated, retry_after = global_window_verdict(started_in_window)
-    if saturated:
-        logger.info(
-            "Rate limit denied: The service is at capacity for new papers right now (%d in %ds) (client %s)",
-            started_in_window, window_seconds, client_tag,
-        )
-        raise HTTPException(
-            status_code=429,
-            detail="The service is at capacity for new papers right now. Try again later.",
-            headers={"Retry-After": str(retry_after)},
-        )
+    queue_enabled = waitlist.enabled()
+    if not queue_enabled:
+        await _check_immediate_capacity(db, arxiv_id, client_tag)
 
     verdict = await verify_turnstile_detailed(
         request.turnstile_token, ip, expected_cdata=turnstile_cdata(arxiv_id),
@@ -265,6 +230,9 @@ async def start_processing(
         )
     if verdict.token_age_s is not None:
         logger.info("Turnstile ok token_age=%.1fs (client %s)", verdict.token_age_s, client_tag)
+
+    if queue_enabled:
+        return await waitlist.submit(db, arxiv_id, fingerprint)
 
     enforce_all(
         [
@@ -406,8 +374,13 @@ async def get_status(job_id: str, db: AsyncSession = Depends(get_db)):
             steps_completed=steps,
             error=job.error,
             created_at=job.created_at,
-            estimated_completion=job.created_at + timedelta(minutes=5) if job.status != "completed" else None
+            estimated_completion=None
         )
+
+    if waitlist.enabled():
+        pending = await waitlist.waiting_status(db, job_id)
+        if pending:
+            return pending
 
     # Job not found - return 404
     raise HTTPException(
@@ -771,3 +744,39 @@ async def health_check(db: AsyncSession = Depends(get_db)):
             "modal": modal_status
         }
     )
+
+
+async def _check_immediate_capacity(db, arxiv_id, client_tag):
+    now = _utcnow_naive()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    started_today = await queries.count_jobs_created_since(db, day_start)
+    exhausted, retry_after = daily_cap_verdict(started_today, now)
+    if exhausted:
+        logger.warning(
+            "Daily new-paper cap reached (%d) — rejecting %s from client %s",
+            started_today, arxiv_id, client_tag,
+        )
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Daily capacity for new papers is used up. Already-visualized "
+                "papers are still available in Explore; new ones resume tomorrow."
+            ),
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    # Durable global window (rolling, jobs-table-counted so every replica sees
+    # the same number). Before Turnstile for the same reason as the daily cap.
+    window_seconds = global_window_seconds()
+    started_in_window = await queries.count_jobs_created_since(db, now - timedelta(seconds=window_seconds))
+    saturated, retry_after = global_window_verdict(started_in_window)
+    if saturated:
+        logger.info(
+            "Rate limit denied: The service is at capacity for new papers right now (%d in %ds) (client %s)",
+            started_in_window, window_seconds, client_tag,
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="The service is at capacity for new papers right now. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )

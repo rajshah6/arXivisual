@@ -105,3 +105,15 @@ class ProcessingJob(Base):
 
     # Relationships
     paper = relationship("Paper", back_populates="jobs")
+
+
+class PaperRequest(Base):
+    """A verified submission. Only dispatched requests have a processing_jobs row."""
+    __tablename__ = "paper_requests"
+
+    job_id = Column(String, primary_key=True)
+    arxiv_id = Column(String, nullable=False, index=True)
+    fingerprint = Column(String, nullable=False, index=True)
+    submitted_at = Column(DateTime, nullable=False, index=True)
+    claimed_at = Column(DateTime)
+    sent_at = Column(DateTime)

@@ -28,7 +28,7 @@ from .models import Feedback, Paper, ProcessingJob, Section, Visualization
 # unreachable, so the request was answered 503 (api/routes.py, fail-closed).
 # Nothing ran and nothing was spent, so count_jobs_created_since skips these
 # rows — otherwise a Temporal outage would burn the daily cap and the global
-# hourly window (6/h in prod) with 503s and keep turning people away with 429s
+# hourly window (18/h in prod) with 503s and keep turning people away with 429s
 # after Temporal came back. A row the worker later picks up anyway (lost start
 # response) has its status rewritten and counts again.
 JOB_NOT_STARTED_ERROR = (
@@ -240,7 +240,7 @@ async def paper_is_stale(db: AsyncSession, paper_id: str) -> bool:
     re-ingested (not skipped) on the next request."""
     result = await db.execute(select(Paper.updated_at, Paper.created_at).where(Paper.id == paper_id))
     row = result.one_or_none()
-    if row is None:
+    if row is None or not is_stale(row[0] or row[1], 0):
         return False
     chars = await db.execute(
         select(func.coalesce(func.sum(func.length(Section.content)), 0)).where(Section.paper_id == paper_id)

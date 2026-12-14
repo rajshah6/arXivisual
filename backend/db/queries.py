@@ -49,6 +49,7 @@ async def create_job(db: AsyncSession, arxiv_id: str) -> str:
     job = ProcessingJob(
         id=job_id,
         paper_id=None,  # Set after paper record is created to avoid FK violation
+        arxiv_id=arxiv_id,  # Known now, so dedupe can find the job before ingest
         status="queued",
         progress=0.0,
         current_step="Queued for processing",
@@ -77,15 +78,18 @@ async def get_active_job_for_paper(
     such a zombie as active would block the paper from ever being re-processed
     via dedupe. No real pipeline run approaches this age (p95 is ~7 minutes).
 
-    Note: jobs are created with paper_id=None (FK) and linked by the worker a
-    few seconds in, so this misses just-created jobs — callers pair it with the
-    in-memory recent-jobs map in api.throttle for the immediate-duplicate window.
+    Jobs are created with paper_id=None (FK) and linked only when ingest
+    runs, which can be many minutes later when the worker queue is busy. So
+    the lookup also matches ``arxiv_id``, written at creation: before it, a
+    job waiting in the queue was invisible here, and a retry (refresh, second
+    tab, other API replica, or past the 10-minute in-memory dedupe) either
+    hit the global window with a 429 or started a duplicate that failed.
     """
     cutoff = _utcnow_naive() - timedelta(hours=max_age_hours)
     result = await db.execute(
         select(ProcessingJob)
         .where(
-            ProcessingJob.paper_id == arxiv_id,
+            or_(ProcessingJob.paper_id == arxiv_id, ProcessingJob.arxiv_id == arxiv_id),
             ProcessingJob.status.in_(("queued", "processing")),
             ProcessingJob.created_at >= cutoff,
         )

@@ -114,7 +114,39 @@ def install_shutdown_handlers(
         loop.add_signal_handler(sig, _begin, sig)
 
 
+SCHEMA_RETRY_ATTEMPTS = 6
+SCHEMA_RETRY_DELAY_S = 5.0
+
+
+async def ensure_schema() -> None:
+    """Bring the schema up to date before polling, or refuse to start.
+
+    The worker's queries select every mapped column, so polling before a new
+    column exists fails every activity that loads a job (twice, then the
+    paper is lost). Whichever of API and worker starts first adds it; a
+    transient DB error is retried like the Temporal connect below, and a
+    persistent one exits so the platform restarts the container instead of
+    the worker taking work it cannot do.
+    """
+    from db.connection import migrate_schema
+
+    attempts = SCHEMA_RETRY_ATTEMPTS
+    for attempt in range(1, attempts + 1):
+        try:
+            await migrate_schema()
+            return
+        except Exception as exc:
+            if attempt == attempts:
+                logger.error("Schema migration failed %d times; not starting the worker", attempts)
+                raise
+            delay = SCHEMA_RETRY_DELAY_S * attempt
+            logger.warning("Schema migration attempt %d failed (%s); retrying in %.0fs", attempt, exc, delay)
+            await asyncio.sleep(delay)
+
+
 async def main() -> None:
+    await ensure_schema()
+
     address = os.getenv("TEMPORAL_ADDRESS", "localhost:7233")
     namespace = os.getenv("TEMPORAL_NAMESPACE", "default")
     render_concurrency = parse_render_concurrency()

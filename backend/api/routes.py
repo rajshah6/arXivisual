@@ -280,9 +280,9 @@ async def start_processing(
     # Remember the job this paper already maps to, if any, BEFORE overwriting
     # it: two submissions that both passed the dedupe check above (a double
     # click, two tabs) each create a row, and the one whose workflow start
-    # loses needs to point its caller at the winner. The DB cannot answer
-    # that yet — get_active_job_for_paper joins on paper_id, which stays NULL
-    # until ingest links the row — so this is the only record of the winner.
+    # loses needs to point its caller at the winner. The DB finds the winner
+    # by job.arxiv_id; this is the fallback for rows created before that
+    # column existed.
     prior_job_id = recent_jobs.get(arxiv_id)
     recent_jobs.put(arxiv_id, job_id)
     logger.info("Accepted new paper %s (job %s) from client %s", arxiv_id, job_id, client_tag)
@@ -397,7 +397,7 @@ async def get_status(job_id: str, db: AsyncSession = Depends(get_db)):
 
         return StatusResponse(
             job_id=job.id,
-            arxiv_id=job.paper_id or "unknown",
+            arxiv_id=job.paper_id or job.arxiv_id or "unknown",
             status=JobStatus(job.status),
             progress=progress,
             current_step=job.current_step,

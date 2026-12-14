@@ -24,9 +24,9 @@ POST /api/process  (api/routes.py: sign-in [api/auth.py] + rate-limit + dedupe [
 - **Rendering**: local subprocess (`RENDER_MODE=local`, the default and what prod runs). Modal exists
   (`rendering/modal_runner.py`) only as an unused optional mode. **There is no Redis anywhere.**
 - **DB**: Postgres (asyncpg) when `DATABASE_URL` set, SQLite `./arxiviz.db` locally. No alembic — schema is
-  `Base.metadata.create_all` in `db/connection.py:init_db()` at startup. That adds new TABLES, never new
-  columns, and only the API runs it (the worker maps the same models but never calls `init_db`): put new data in
-  a new table (`job_owners` is one for this reason), not in a column on a table the worker selects.
+  `db/connection.py:migrate_schema()`, run by the API at startup (`init_db()`) and by the worker before it polls
+  (`temporal_app/worker.py:ensure_schema`): `create_all` for new tables, plus `_ADDED_COLUMNS` / `_ADDED_INDEXES`
+  for a column added to a table that already exists in production (`create_all` never alters one).
 - **Observability**: Langfuse v3 (OTel-based) — `langfuse.openai` drop-in client wraps every LLM call, plus
   `@observe` spans; active iff both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set. Azure Application
   Insights (`telemetry.py`, Azure Monitor OTel distro; iff `APPLICATIONINSIGHTS_CONNECTION_STRING`) is configured

@@ -151,11 +151,12 @@ class User(Base):
 class JobOwner(Base):
     """Which account started a job: the durable input to the per-account quota.
 
-    Its own table rather than a ``processing_jobs.user_id`` column on purpose.
-    There is no alembic: ``create_all`` adds a new TABLE at API start but never
-    a new COLUMN, and the worker maps ``ProcessingJob`` without ever running
-    ``init_db`` — a worker rolled ahead of the API would SELECT a column that
-    does not exist yet. A table only the API reads has no such ordering.
+    Its own table rather than a ``processing_jobs.user_id`` column. A column
+    would work too (``db/connection.py`` adds them: ``_ADDED_COLUMNS``), but
+    this keeps the account out of the jobs table altogether: the worker never
+    loads it, recording owners needs no ALTER on the table every status poll
+    reads, and removing a person's records (``queries.delete_user``) is
+    deleting rows here — job and paper rows hold nothing about who asked.
     """
     __tablename__ = "job_owners"
 

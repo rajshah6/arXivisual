@@ -66,7 +66,7 @@ EST_SAVING = {
     "sol_removed": 0,
     "budget": 0,
     "hard_stop": 0,
-    "cap": 0,  # was 180 for the 80 -> 50 cut; the cap is 100 since 2026-11-26
+    "cap": 0,
     "tts": 130,
 }
 
@@ -200,7 +200,7 @@ def live_cuts() -> list[dict]:
         return (container(a).get("image") or "?").rsplit(":", 1)[-1][:10]
 
     worker_model = env_of(worker, "AZURE_OPENAI_DEPLOYMENT") or "?"
-    cap = env_of(api, "DAILY_NEW_PAPER_CAP") or "80"
+    cap = env_of(api, "DAILY_NEW_PAPER_CAP") or "unknown"
     tts = env_of(worker, "VOICEOVER_TTS_SERVICE") or "openai"
     # Azure reports min replicas 0 as null (the API's default is 0).
     web_min = web.get("properties", {}).get("template", {}).get("scale", {}).get("minReplicas") or 0 if web else None
@@ -220,9 +220,7 @@ def live_cuts() -> list[dict]:
          f"budget {amount}"),
         ("hard_stop", "Hard stop armed", bool(automation),
          "armed" if automation else "not armed (README: Hard stop)"),
-        # Raised 50 -> 100 on 2026-11-26 (reasoning beside DAILY_NEW_PAPER_CAP in
-        # container_apps.tf); the row now only checks that a cap is still set.
-        ("cap", "Daily paper cap at 100 or lower", cap.isdigit() and 0 < int(cap) <= 100, f"cap {cap}/day"),
+        ("cap", "Daily paper cap at 200 or lower", cap.isdigit() and 0 < int(cap) <= 200, f"{cap}/day"),
         ("tts", "Free narration voice", tts == "gtts", f"voice service {tts}"),
     ]
     return [

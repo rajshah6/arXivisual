@@ -227,38 +227,16 @@ resource "azurerm_container_app" "api" {
         name  = "VISUAL_QA_REPAIR_MODEL"
         value = "gpt-5-mini"
       }
-      # Admission control (see backend/api/throttle.py). A crawler ran ~250
-      # new papers/day through the defaults in Sept 2026 by spoofing the
-      # per-IP header; these bound the blast radius regardless of who shows up.
+      # New paper starts across all API replicas, counted in Postgres.
+      # The rolling hour limits bursts. The UTC day bounds total spend
+      # across clients. Per-IP limits still apply separately in the API.
       env {
         name  = "RATE_LIMIT_PROCESS_GLOBAL"
-        value = "6"
+        value = "18"
       }
-      # 80 -> 50 (2026-10-21 audit, cap-bound-demand / demand-organic-cap-bound).
-      # The cap has been the spend ceiling since Oct 11: exactly 80 accepted on
-      # 7 of 10 days and 1,476 daily-cap rejections Oct 11-17, all organic
-      # (Oct 1-19: 1,146 distinct fingerprints, 1,013 of them single-accept,
-      # at most 3 accepts per fingerprint per day bar one 5 on Oct 6), so LLM
-      # cost scales with this number: ~CA$357/mo less on gpt-5-mini, ~CA$178/mo
-      # once the worker is on gpt-6-luna, at the price of ~30 more papers
-      # turned away on every cap day. Only the API reads it
-      # (backend/api/throttle.py); the worker has no copy. Decided by Ajith
-      # on 2026-11-02 to keep the credits lasting until 2028-07-29; revisit
-      # once the cost per paper on gpt-6-luna is measured.
-      #
-      # 50 -> 100 (Ajith, 2026-11-26), now that it is measured. Nov 12-25 on
-      # gpt-6-luna: cost/day ~= CA$5.5 fixed + CA$0.14 per accepted paper
-      # (AI text + voice ~0.11, worker scale-out ~0.03-0.05), i.e. CA$12.6/day
-      # at ~47 papers against a pace of CA$17.95/day that lasts to expiry. The
-      # 50 cap closed on 8 of the last 10 days and turned away 25-39 distinct
-      # people on each of the last 5 (159 people got nothing but rejections
-      # in the week to Nov 26). Break-even is a SUSTAINED ~89 accepted papers/day:
-      # expected demand (~75/day) lands near CA$16/day, under pace; 100 every
-      # single day would be ~CA$19.5/day, ~9% over. If the 7-day average of
-      # accepted papers passes ~89, set this to 90.
       env {
         name  = "DAILY_NEW_PAPER_CAP"
-        value = "100"
+        value = "200"
       }
       dynamic "env" {
         for_each = var.turnstile_secret_key != "" ? [1] : []
@@ -585,6 +563,14 @@ resource "azurerm_container_app" "worker" {
     }
   }
 
+  dynamic "secret" {
+    for_each = var.openai_text_api_key != "" ? [1] : []
+    content {
+      name  = "openai-text-api-key"
+      value = var.openai_text_api_key
+    }
+  }
+
   template {
     # KEDA autoscaling off durable queue depth: papers queue on Temporal, and
     # the count of active jobs in OUR domain table is the truthful backlog
@@ -775,11 +761,19 @@ resource "azurerm_container_app" "worker" {
           value = var.posthog_host
         }
       }
-      # Keep LAST (positional diffing). Cloud role name for the worker's
+      # Cloud role name for the worker's
       # telemetry in Application Insights (see the same block on the API).
       env {
         name  = "OTEL_SERVICE_NAME"
         value = "arxivisual-worker"
+      }
+      # Append for positional diffing. OPENAI_API_KEY is reserved for TTS.
+      dynamic "env" {
+        for_each = var.openai_text_api_key != "" ? [1] : []
+        content {
+          name        = "OPENAI_TEXT_API_KEY"
+          secret_name = "openai-text-api-key"
+        }
       }
     }
   }

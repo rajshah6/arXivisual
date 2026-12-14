@@ -113,6 +113,12 @@ class ProgressUpdate:
 
 @activity.defn
 async def ingest_paper(params: PipelineInput) -> None:
+    """A lost worker should be redispatched promptly, even before its first DB write."""
+    async with _heartbeating("ingesting paper"):
+        await _ingest(params)
+
+
+async def _ingest(params: PipelineInput) -> None:
     """Fetch + parse the paper into the DB (skips if already present)."""
     from db import queries
     from db.connection import async_session_maker
@@ -462,15 +468,22 @@ async def repair_visualization_code(params: RepairInput) -> str:
 async def update_render_progress(params: ProgressUpdate) -> None:
     """Progress writes are driven by the workflow (which owns the counters),
     so concurrent render activities never share mutable state."""
-    from db import queries
+    from sqlalchemy import update
+
     from db.connection import async_session_maker
+    from db.models import ProcessingJob
 
     async with async_session_maker() as db:
-        await queries.update_job_status(
-            db, params.job_id,
+        # A slow write can arrive after a later update or after finalization.
+        await db.execute(update(ProcessingJob).where(
+            ProcessingJob.id == params.job_id,
+            ProcessingJob.status == "processing",
+            ProcessingJob.sections_completed < params.completed,
+        ).values(
             progress=0.75 + 0.20 * (params.completed / max(1, params.total)),
             sections_completed=params.completed,
-        )
+        ))
+        await db.commit()
 
 
 @activity.defn
@@ -481,13 +494,17 @@ async def finalize_job(params: ProgressUpdate) -> None:
     from db.connection import async_session_maker
     from jobs.worker import resolve_terminal_job_status
 
-    status, step, error = resolve_terminal_job_status(params.completed, params.total)
-    job = None
     async with async_session_maker() as db:
+        job = await queries.get_job(db, params.job_id)
+        completed = max(params.completed, await _saved_clips(db, job))
+        total = max(params.total, completed)
+        status, step, error = resolve_terminal_job_status(completed, total)
         await queries.update_job_status(
             db, params.job_id,
             status=status,
             current_step=step,
+            sections_completed=completed,
+            sections_total=total,
             progress=1.0,
             error=error,
         )
@@ -504,7 +521,7 @@ async def finalize_job(params: ProgressUpdate) -> None:
             )
             if leftover:
                 logger.warning("Failed %d leftover pending visualization(s) for %s", leftover, job.paper_id)
-            if params.completed > 0:
+            if completed > 0:
                 retired = await queries.supersede_visualizations_before(db, job.paper_id, job.created_at)
                 if retired:
                     logger.info("Superseded %d previous-run visualization(s) for %s", retired, job.paper_id)
@@ -516,8 +533,8 @@ async def finalize_job(params: ProgressUpdate) -> None:
         job_id=params.job_id,
         arxiv_id=job.paper_id if job else None,
         status=status,
-        videos_complete=params.completed,
-        videos_total=params.total,
+        videos_complete=completed,
+        videos_total=total,
         created_at=job.created_at if job else None,
         error=error,
     )
@@ -528,14 +545,35 @@ async def record_render_failure(params: RenderInput) -> None:
     """A render activity that failed at the Temporal level (timeout, worker
     death after retries) never ran the status write inside
     render_visualization — record it so the row doesn't strand at pending."""
-    from db import queries
-    from db.connection import async_session_maker
+    from sqlalchemy import update
 
+    from db.connection import async_session_maker
+    from db.models import Visualization
+
+    # A completion acknowledgement can be lost after the video was saved.
     async with async_session_maker() as db:
-        await queries.update_visualization_status(
-            db, params.viz_id, status="failed",
-            error="Render did not complete (worker interrupted or timed out).",
-        )
+        await db.execute(update(Visualization).where(
+            Visualization.id == params.viz_id,
+            Visualization.status.in_(("pending", "rendering")),
+        ).values(status="failed", error="Render interrupted or timed out."))
+        await db.commit()
+
+
+async def _saved_clips(db, job) -> int:
+    """Only count this run's videos that are visible to the reader."""
+    from sqlalchemy import func, select
+
+    from db.models import Visualization
+
+    if not job or not job.paper_id or not job.created_at:
+        return 0
+    return await db.scalar(select(func.count()).select_from(Visualization).where(
+        Visualization.paper_id == job.paper_id,
+        Visualization.created_at >= job.created_at,
+        Visualization.section_id.isnot(None),
+        Visualization.video_url.isnot(None),
+        Visualization.status == "complete",
+    )) or 0
 
 
 @activity.defn
@@ -546,7 +584,17 @@ async def mark_job_failed(params: FailInput) -> None:
     from db.connection import async_session_maker
 
     reason = (params.reason or "").strip()[:500]
-    job = None
+    async with async_session_maker() as db:
+        job = await queries.get_job(db, params.job_id)
+        if not job or job.status == "completed":
+            return
+        saved = await _saved_clips(db, job)
+        total = max(job.sections_total or 0, saved)
+    if saved:
+        logger.warning("Recovering %d saved videos after workflow error for %s", saved, params.job_id)
+        await finalize_job(ProgressUpdate(job_id=params.job_id, completed=saved, total=total))
+        return
+
     async with async_session_maker() as db:
         await queries.update_job_status(
             db, params.job_id,

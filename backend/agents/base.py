@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openai import APIStatusError
+
 logger = logging.getLogger(__name__)
 
 # Load .env file if it exists
@@ -183,6 +185,31 @@ def _get_azure_sync_client():
     return _azure_sync_client
 
 
+@functools.lru_cache(maxsize=2)
+def _direct_client(*, asynchronous: bool):
+    """Keep the worker's text credential separate from voiceover subprocesses."""
+    sync_client, async_client = _openai_classes()
+    factory = async_client if asynchronous else sync_client
+    return factory(
+        api_key=os.environ["OPENAI_TEXT_API_KEY"],
+        base_url="https://api.openai.com/v1",
+        timeout=300.0,
+        max_retries=0,
+    )
+
+
+def _use_direct(model: str) -> bool:
+    return model == "gpt-6-luna" and bool(os.getenv("OPENAI_TEXT_API_KEY", "").strip())
+
+
+def _check_fallback(exc: APIStatusError) -> None:
+    # Retry explicit access/quota refusals. A timeout could already have
+    # incurred charges, and replaying a malformed request won't fix it.
+    if exc.status_code not in (401, 403, 404, 429):
+        raise exc
+    logger.warning("OpenAI refused text request (HTTP %d), falling back to Azure", exc.status_code)
+
+
 def _azure_model(model: str | None) -> str:
     """Map a requested model to an Azure deployment name.
 
@@ -297,24 +324,28 @@ async def call_llm(
 
     if provider == "azure":
         resolved = _azure_model(model)
-        logger.info(f"[LLM] Calling azure/{resolved} ({input_words} input words, max_tokens={max_tokens})")
+        route = "openai" if _use_direct(resolved) else "azure"
+        logger.info(f"[LLM] Calling {route}/{resolved} ({input_words} input words, max_tokens={max_tokens})")
+        kwargs = _with_trace_name(
+            _azure_request_kwargs(resolved, prompt, system_prompt, max_tokens, json_mode, reasoning_effort),
+            name,
+        )
         try:
-            client = _get_azure_client()
-            resp = await client.chat.completions.create(
-                **_with_trace_name(
-                    _azure_request_kwargs(
-                        resolved, prompt, system_prompt, max_tokens, json_mode, reasoning_effort
-                    ),
-                    name,
-                )
-            )
+            if route == "openai":
+                try:
+                    resp = await _direct_client(asynchronous=True).chat.completions.create(**kwargs)
+                except APIStatusError as exc:
+                    _check_fallback(exc)
+                    route = "azure"
+            if route == "azure":
+                resp = await _get_azure_client().chat.completions.create(**kwargs)
             output = resp.choices[0].message.content or ""
             elapsed = time.monotonic() - t0
-            logger.info(f"[LLM] azure/{resolved} responded in {elapsed:.1f}s ({len(output.split())} output words)")
+            logger.info(f"[LLM] {route}/{resolved} responded in {elapsed:.1f}s ({len(output.split())} output words)")
             return output
         except Exception as e:
             elapsed = time.monotonic() - t0
-            logger.error(f"[LLM] azure/{resolved} FAILED after {elapsed:.1f}s: {type(e).__name__}: {e}")
+            logger.error(f"[LLM] {route}/{resolved} FAILED after {elapsed:.1f}s: {type(e).__name__}")
             raise
 
     dedalus_model = _dedalus_model(model or DEFAULT_DEDALUS_MODEL)
@@ -353,15 +384,17 @@ def call_llm_sync(
 
     if provider == "azure":
         resolved = _azure_model(model)
-        client = _get_azure_sync_client()
-        resp = client.chat.completions.create(
-            **_with_trace_name(
-                _azure_request_kwargs(
-                    resolved, prompt, system_prompt, max_tokens, json_mode, reasoning_effort
-                ),
-                name,
-            )
+        kwargs = _with_trace_name(
+            _azure_request_kwargs(resolved, prompt, system_prompt, max_tokens, json_mode, reasoning_effort),
+            name,
         )
+        if _use_direct(resolved):
+            try:
+                resp = _direct_client(asynchronous=False).chat.completions.create(**kwargs)
+                return resp.choices[0].message.content or ""
+            except APIStatusError as exc:
+                _check_fallback(exc)
+        resp = _get_azure_sync_client().chat.completions.create(**kwargs)
         return resp.choices[0].message.content or ""
     if json_mode:
         logger.warning("[LLM] json_mode requested but the Dedalus provider cannot enforce it; relying on the prompt")

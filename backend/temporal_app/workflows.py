@@ -30,6 +30,7 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from temporal_app.activities import (
@@ -54,6 +55,9 @@ RENDER_TASK_QUEUE = "paper-render"
 
 # Transient infra faults (network, DB hiccup) get one automatic retry.
 _INFRA_RETRY = RetryPolicy(maximum_attempts=2)
+# Allow more retries for idempotent DB writes than for paid generation.
+_WRITE_RETRY = RetryPolicy(maximum_attempts=5, maximum_interval=timedelta(seconds=10))
+_INGEST_RETRY = RetryPolicy(maximum_attempts=3)
 # A repair (or a repair re-render) is a single paid LLM/render step whose
 # failure keeps the original video — never worth a second attempt.
 _NO_RETRY = RetryPolicy(maximum_attempts=1)
@@ -90,6 +94,7 @@ class PaperPipelineWorkflow:
 
     @workflow.run
     async def run(self, params: PipelineInput) -> str:
+        resilient = workflow.patched("recover-paper-activities-v1")
         try:
             # 15 min: a real full-length paper (5k words) goes through two LLM
             # passes (summarize + organize), each retried once in-function,
@@ -100,7 +105,8 @@ class PaperPipelineWorkflow:
                 ingest_paper,
                 params,
                 start_to_close_timeout=timedelta(minutes=15),
-                retry_policy=_INFRA_RETRY,
+                heartbeat_timeout=timedelta(minutes=2) if resilient else None,
+                retry_policy=_INGEST_RETRY if resilient else _INFRA_RETRY,
             )
 
             # 40 min: measured generation is ~2-8 min alone, but under
@@ -117,7 +123,7 @@ class PaperPipelineWorkflow:
 
             total = len(render_inputs)
             if total == 0:
-                await self._finalize(params.job_id, succeeded=0, total=0)
+                await self._finalize(params.job_id, resilient, succeeded=0, total=0)
                 return "no-visualizations"
 
             # Start all renders; the render worker's concurrency cap does the
@@ -130,17 +136,25 @@ class PaperPipelineWorkflow:
 
             succeeded = 0
             results: list[RenderResult] = []
-            for completed, task in enumerate(asyncio.as_completed(render_tasks), start=1):
+            as_completed = workflow.as_completed if resilient else asyncio.as_completed
+            for completed, task in enumerate(as_completed(render_tasks), start=1):
                 result: RenderResult = await task
                 results.append(result)
                 if result.succeeded:
                     succeeded += 1
-                await workflow.execute_activity(
-                    update_render_progress,
-                    ProgressUpdate(job_id=params.job_id, completed=completed, total=total),
-                    start_to_close_timeout=timedelta(minutes=1),
-                    retry_policy=_INFRA_RETRY,
-                )
+                # Progress is advisory. Losing it must not discard the remaining
+                # renders or turn a playable paper into a terminal failure.
+                try:
+                    await workflow.execute_activity(
+                        update_render_progress,
+                        ProgressUpdate(job_id=params.job_id, completed=completed, total=total),
+                        start_to_close_timeout=timedelta(seconds=20 if resilient else 60),
+                        retry_policy=_INFRA_RETRY,
+                    )
+                except ActivityError as exc:
+                    if not resilient:
+                        raise
+                    workflow.logger.warning("Progress write missed for %s: %s", params.job_id, exc)
 
             # Repair pass (one round per viz, activity-gated via env): the
             # judge's specific findings drive a targeted layout fix, then a
@@ -159,7 +173,7 @@ class PaperPipelineWorkflow:
                     "Repair pass: %d/%d now defect-free", sum(repaired_ok), len(to_repair)
                 )
 
-            await self._finalize(params.job_id, succeeded=succeeded, total=total)
+            await self._finalize(params.job_id, resilient, succeeded=succeeded, total=total)
             defective = sum(1 for r in results if r.severity == "major")
             return f"rendered {succeeded}/{total} ({defective} flagged, {len(to_repair)} repaired)"
         except Exception as exc:
@@ -170,7 +184,7 @@ class PaperPipelineWorkflow:
                 mark_job_failed,
                 FailInput(job_id=params.job_id, arxiv_id=params.arxiv_id, reason=_failure_reason(exc)),
                 start_to_close_timeout=timedelta(minutes=1),
-                retry_policy=_INFRA_RETRY,
+                retry_policy=_WRITE_RETRY if resilient else _INFRA_RETRY,
             )
             raise
 
@@ -239,10 +253,10 @@ class PaperPipelineWorkflow:
             workflow.logger.warning("Repair failed for %s: %s", result.viz_id, exc)
             return False
 
-    async def _finalize(self, job_id: str, succeeded: int, total: int) -> None:
+    async def _finalize(self, job_id: str, resilient: bool, succeeded: int, total: int) -> None:
         await workflow.execute_activity(
             finalize_job,
             ProgressUpdate(job_id=job_id, completed=succeeded, total=total),
             start_to_close_timeout=timedelta(minutes=1),
-            retry_policy=_INFRA_RETRY,
+            retry_policy=_WRITE_RETRY if resilient else _INFRA_RETRY,
         )

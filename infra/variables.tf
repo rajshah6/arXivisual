@@ -27,6 +27,13 @@ variable "azure_openai_api_key" {
   sensitive   = true
 }
 
+variable "openai_text_api_key" {
+  description = "Optional direct OpenAI key for worker text generation. Empty keeps all calls on Azure."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "s3_access_key" {
   description = "Cloudflare R2 access key id ('s3-access-key' container app secret)."
   type        = string

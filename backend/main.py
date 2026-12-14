@@ -43,10 +43,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
 import analytics
+from api import waitlist
 from api.cors import allowed_origins
 from api.docs import docs_urls
 from api.routes import router as api_router
 from db import init_db
+from db.connection import async_session_maker
 from jobs.reaper import reap_forever, reap_interval_seconds
 
 
@@ -64,13 +66,19 @@ async def lifespan(app: FastAPI):
     interval = reap_interval_seconds()
     if interval:
         from db import queries
-        from db.connection import async_session_maker
 
         reaper_task = asyncio.create_task(
             reap_forever(interval, async_session_maker, queries.reap_stale_jobs),
             name="stale-job-reaper",
         )
+    dispatcher = None
+    if waitlist.enabled():
+        dispatcher = asyncio.create_task(waitlist.run_dispatcher(async_session_maker), name="paper-dispatcher")
     yield
+    if dispatcher is not None:
+        dispatcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await dispatcher
     # Shutdown: flush queued product events (no-op when PostHog is off).
     print("Shutting down...")
     if reaper_task is not None:

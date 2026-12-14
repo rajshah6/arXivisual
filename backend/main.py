@@ -57,6 +57,11 @@ async def lifespan(app: FastAPI):
     print("Initializing database...")
     await init_db()
     print("Database ready!")
+    # REQUIRE_SIGN_IN without a client ID / session secret refuses every new
+    # paper; make that an ERROR line at boot, not a puzzle in the 401s.
+    from api.auth import log_misconfiguration
+
+    log_misconfiguration()
     # Stale-job reaper (jobs/reaper.py): without it a zombie row waits for
     # the next submission to be failed, and KEDA keeps a worker replica up
     # for it the whole time.

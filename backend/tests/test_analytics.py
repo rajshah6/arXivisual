@@ -202,7 +202,9 @@ async def test_process_emits_paper_accepted_with_fingerprint(client, fake_client
     assert fake_client.events == [
         ("paper_accepted", {
             "distinct_id": throttle.ip_fingerprint("203.0.113.9"),
-            "properties": {"arxiv_id": "2101.00001", "job_id": job_id, "path": "legacy", "$process_person_profile": False},
+            # signed_in is all analytics learns about the account (never its id or email).
+            "properties": {"arxiv_id": "2101.00001", "job_id": job_id, "path": "legacy",
+                           "signed_in": False, "$process_person_profile": False},
         }),
     ]
 

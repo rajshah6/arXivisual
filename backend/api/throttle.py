@@ -5,6 +5,7 @@ roughly $0.10/paper) and minutes of the container's 2 vCPUs — and the endpoint
 is public with real traffic. Two guards:
 
 - Sliding-window rate limits: per-client-IP and a global cap across all clients.
+- A per-account daily quota for signed-in users (see "Per-account quota").
 - A short-TTL recent-jobs map used for duplicate-submit detection during the
   window before the worker links ``job.paper_id`` (it's NULL at creation to
   avoid an FK violation, so a DB lookup alone misses immediate double-clicks).
@@ -272,6 +273,52 @@ def daily_new_paper_cap() -> int:
     limiters). This is the spend guarantee: cached papers stay free, and a
     crawler can at most burn one day's cap. 0 disables."""
     return _int_env("DAILY_NEW_PAPER_CAP", 80)
+
+
+# --- Per-account quota (signed-in users; api/auth.py) -----------------------
+#
+# The per-person limit. An IP address is not a person — a campus shares one,
+# and a proxy pool gives one script thousands — so the daily allowance hangs
+# on the signed-in account and is counted from the jobs table (job_owners),
+# like the global ceilings: durable across restarts, one number on every
+# replica. Rolling 24 h, not a UTC day, so there is no midnight double-dip.
+USER_QUOTA_WINDOW = timedelta(hours=24)
+
+
+def per_user_daily_limit() -> int:
+    """New papers one account may start per rolling 24 h, unless its row says
+    otherwise (``users.daily_limit``, ``users.unlimited``). 0 disables."""
+    return _int_env("RATE_LIMIT_PROCESS_PER_USER_DAILY", 3)
+
+
+def user_daily_limit(user) -> int | None:
+    """This account's allowance per USER_QUOTA_WINDOW; None = no limit."""
+    if user.unlimited:
+        return None
+    limit = user.daily_limit if user.daily_limit is not None else per_user_daily_limit()
+    return limit if limit > 0 else None
+
+
+def user_quota_verdict(
+    limit: int | None, started: list[datetime], now: datetime
+) -> tuple[bool, int]:
+    """(exhausted, retry_after_seconds) for one account, given the creation
+    times (naive UTC, oldest first) of its counted jobs inside the window.
+    A slot frees when enough of the oldest jobs have aged out to leave
+    ``limit - 1`` behind."""
+    if limit is None or len(started) < limit:
+        return False, 0
+    frees_at = started[len(started) - limit] + USER_QUOTA_WINDOW
+    return True, max(1, int((frees_at - now).total_seconds()) + 1)
+
+
+# Verifying a Google credential is cheap but not free (a signature check, and
+# a key fetch when the key id is new), and the endpoint is public.
+sign_in_limiter = SlidingWindowLimiter(
+    max_events=_int_env("RATE_LIMIT_SIGN_IN_PER_IP", 30),
+    window_seconds=3600,
+)
+
 recent_jobs = RecentJobs(ttl_seconds=_int_env("PROCESS_DEDUPE_TTL_SECONDS", 600))
 
 # Feedback is cheap to store but still abusable; own bucket AND own window —

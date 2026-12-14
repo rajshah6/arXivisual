@@ -6,7 +6,7 @@ FastAPI service that turns an arXiv ID into narrated Manim explainer videos, liv
 ## Architecture
 
 ```
-POST /api/process  (api/routes.py: rate-limit + dedupe [api/throttle.py] + stale-job reap [db/queries.py])
+POST /api/process  (api/routes.py: sign-in [api/auth.py] + rate-limit + dedupe [api/throttle.py] + stale-job reap [db/queries.py])
         │
         ├─ USE_TEMPORAL=1 → Temporal workflow  paper-{arxiv_id}   (temporal_app/workflows.py, durable)
         └─ off / Temporal error → FastAPI BackgroundTasks legacy path (jobs/worker.py) — fail-open
@@ -24,7 +24,9 @@ POST /api/process  (api/routes.py: rate-limit + dedupe [api/throttle.py] + stale
 - **Rendering**: local subprocess (`RENDER_MODE=local`, the default and what prod runs). Modal exists
   (`rendering/modal_runner.py`) only as an unused optional mode. **There is no Redis anywhere.**
 - **DB**: Postgres (asyncpg) when `DATABASE_URL` set, SQLite `./arxiviz.db` locally. No alembic — schema is
-  `Base.metadata.create_all` in `db/connection.py:init_db()` at startup.
+  `Base.metadata.create_all` in `db/connection.py:init_db()` at startup. That adds new TABLES, never new
+  columns, and only the API runs it (the worker maps the same models but never calls `init_db`): put new data in
+  a new table (`job_owners` is one for this reason), not in a column on a table the worker selects.
 - **Observability**: Langfuse v3 (OTel-based) — `langfuse.openai` drop-in client wraps every LLM call, plus
   `@observe` spans; active iff both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set. Azure Application
   Insights (`telemetry.py`, Azure Monitor OTel distro; iff `APPLICATIONINSIGHTS_CONNECTION_STRING`) is configured
@@ -121,6 +123,27 @@ npm/pip audit (advisory). `evals.yml` — weekly (Mondays 06:00 UTC) golden-set 
   `client_ip()` takes the RIGHTMOST `X-Forwarded-For` hop (the one the ingress appends) — never the first.
   `ProcessRequest.arxiv_id` is validated and normalized (version suffix stripped) at the boundary — the paper is
   stored under the base id, and non-arXiv identifiers are rejected with 422 before any budget is spent.
+- **Sign-in and the per-account quota** (`api/auth.py`; the per-person limit, because an IP is not a person) —
+  `GOOGLE_CLIENT_ID` (public) + `AUTH_SESSION_SECRET`\* (>= 32 chars; shorter counts as unset) switch it on,
+  both unset = inert. `POST /api/auth/google` verifies a Google ID token (RS256 against Google's keys,
+  audience = our client ID, verified email) and returns an HS256 session token the page sends as
+  `Authorization: Bearer` — a header, not a cookie: the API is cross-site from arxivisual.org. `GET /api/auth/config`
+  serves the client ID, whether sign-in is required and the default daily limit (the frontend has no copy and no
+  build variable — `frontend/lib/auth.ts`); `GET /api/me` = quota left and, at zero, seconds to the next slot.
+  `REQUIRE_SIGN_IN=1` refuses anonymous starts with 401 (set without the other two = every start refused,
+  fails CLOSED). Quota: `RATE_LIMIT_PROCESS_PER_USER_DAILY` (3) new papers per account per ROLLING 24 h, counted
+  from `job_owners` ⨝ `processing_jobs` (same never-ran exemptions as the daily cap) and re-counted under a row
+  lock at insert (`queries.create_job_within_quota`) so parallel submissions cannot overshoot. Per-account
+  overrides live on the `users` row (`daily_limit`, `unlimited`, `disabled`), set with
+  `uv run python -m tools.account_access grant <email> --unlimited|--limit N` (also
+  `list|show|reset|disable|enable|delete`; the person must have signed in once; `delete` is what `/privacy`
+  promises on request). `unlimited` skips the per-account AND per-IP limits, never the global
+  ceilings or Turnstile. Identity is Google's `sub`, not the email; emails are never logged or sent to PostHog
+  (`paper_accepted` only carries `signed_in`). `AUTH_SESSION_DAYS` (30); rotating the secret signs everyone out.
+  Production values of the four ceilings above live in `local.admission` (`infra/container_apps.tf`), in two
+  regimes switched by the Terraform variable `require_sign_in`: anonymous 100/day, 6/h, per-IP 5/h + 3/day;
+  signed-in 250/day, 30/h, per-IP 10/h + 20/day (the global numbers become a circuit breaker; rollout order in
+  `docs/DEPLOY.md`).
 - `RATE_LIMIT_FEEDBACK_PER_IP` (30) / `RATE_LIMIT_FEEDBACK_WINDOW_SECONDS` (3600) — bounds `POST /api/feedback` (viewer 👍/👎 per video + site
   suggestions → `feedback` table). Video votes are labeled ground truth for calibrating the visual-QA judge;
   `paper_id` is denormalized from the viz row, never trusted from the client.

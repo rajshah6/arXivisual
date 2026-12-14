@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
-import { PauseIcon, PlayIcon } from "@/components/icons";
 import { extractArxivId } from "@/lib/arxiv-id";
-import { FEATURED, HERO_SCENE } from "@/lib/featured";
-import { formatClock, plural } from "@/lib/format";
+import { FEATURED } from "@/lib/featured";
+import { plural } from "@/lib/format";
 
 export default function Home() {
   const router = useRouter();
@@ -32,8 +31,6 @@ export default function Home() {
       <SiteHeader current="home" />
 
       <div className="flex-1">
-        <HeroScene />
-
         <section className="shell mt-10 grid items-end gap-x-16 gap-y-8 sm:mt-14 lg:grid-cols-[minmax(0,1.62fr)_minmax(0,1fr)]">
           <h1 className="display text-[clamp(44px,5.9vw,86px)]">
             Paste a paper. <br className="hidden sm:block" />
@@ -143,83 +140,5 @@ export default function Home() {
 
       <SiteFooter />
     </main>
-  );
-}
-
-/**
- * One real animation, playing silently across the top of the page. The video
- * has a pure black background, so on a black page it needs no frame: only the
- * drawing shows. Its lower quarter is empty in this scene and is cropped off.
- *
- * Autoplay is skipped for people who ask for reduced motion, and there is
- * always a pause button.
- */
-function HeroScene() {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    v.muted = true;
-    v.play().catch(() => {
-      // Autoplay refused (data saver, low power): the poster and the play
-      // button are already there.
-    });
-  }, []);
-
-  function toggle() {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) void v.play().catch(() => {});
-    else v.pause();
-  }
-
-  return (
-    <section aria-label="Sample animation" className="fade-in">
-      <div className="hero-scene">
-        <video
-          ref={videoRef}
-          src={HERO_SCENE.src}
-          poster={HERO_SCENE.poster}
-          muted
-          loop
-          playsInline
-          preload="metadata"
-          aria-label={`Animation: ${HERO_SCENE.section}`}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
-          onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
-        />
-      </div>
-
-      <div className="shell mt-2 flex items-center gap-3 text-[15px] sm:mt-3">
-        <button
-          type="button"
-          onClick={toggle}
-          aria-label={playing ? "Pause animation" : "Play animation"}
-          className="icon-btn -ml-2 text-ink"
-        >
-          {playing ? <PauseIcon /> : <PlayIcon className="translate-x-px" />}
-        </button>
-        <p className="min-w-0 truncate text-quiet">
-          <span className="hidden sm:inline">
-            <span className="text-ink">{HERO_SCENE.section}</span>, from{" "}
-          </span>
-          <Link href={`/abs/${HERO_SCENE.paperId}`} prefetch={false} className="link">
-            {HERO_SCENE.paperTitle}
-          </Link>
-        </p>
-        {duration > 0 && (
-          <p className="tabular ml-auto hidden shrink-0 text-quiet sm:block">
-            {formatClock(time)} of {formatClock(duration)}
-          </p>
-        )}
-      </div>
-    </section>
   );
 }

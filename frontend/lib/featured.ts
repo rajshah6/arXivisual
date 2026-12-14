@@ -39,12 +39,3 @@ export const FEATURED: FeaturedPaper[] = Object.keys(RUNTIME_SECONDS).flatMap((i
     },
   ];
 });
-
-/** The animation that plays across the top of the landing page. */
-export const HERO_SCENE = {
-  src: "/videos/demo/ScaledDotproductAttention.mp4",
-  poster: "/stills/hero.jpg",
-  paperId: "1706.03762",
-  paperTitle: "Attention Is All You Need",
-  section: "Scaled dot-product attention",
-};

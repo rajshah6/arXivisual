@@ -12,6 +12,7 @@ and sent the reader to the row it had just failed ("Duplicate submission").
 job.arxiv_id is written at creation, so both lookups now find the job.
 """
 
+import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -187,3 +188,39 @@ async def test_migration_adds_the_column_to_an_existing_table(tmp_path):
         found = await queries.get_active_job_for_paper(session, PAPER)
         assert found is not None and found.id == job_id
     await engine.dispose()
+
+
+async def test_worker_retries_the_migration_before_polling(monkeypatch):
+    from temporal_app import worker as worker_module
+
+    calls = {"n": 0}
+
+    async def _flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionError("db not ready")
+
+    monkeypatch.setattr(connection, "migrate_schema", _flaky)
+    monkeypatch.setattr(worker_module, "SCHEMA_RETRY_DELAY_S", 0)
+    await worker_module.ensure_schema()
+    assert calls["n"] == 3
+
+
+async def test_worker_refuses_to_start_without_the_schema(monkeypatch):
+    from temporal_app import worker as worker_module
+
+    async def _down():
+        raise ConnectionError("db down")
+
+    built = []
+
+    class _Worker:
+        def __init__(self, *a, **k):
+            built.append(k)
+
+    monkeypatch.setattr(connection, "migrate_schema", _down)
+    monkeypatch.setattr(worker_module, "SCHEMA_RETRY_DELAY_S", 0)
+    monkeypatch.setattr(worker_module, "Worker", _Worker)
+    with pytest.raises(ConnectionError):
+        await worker_module.main()
+    assert built == []  # never started polling

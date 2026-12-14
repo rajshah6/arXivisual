@@ -10,6 +10,16 @@ import pytest
 from temporal_app import worker as worker_module
 
 
+@pytest.fixture(autouse=True)
+def _no_schema_migration(monkeypatch):
+    # main() migrates the schema before polling; these tests are about
+    # shutdown, and must not touch a real database.
+    async def _noop():
+        return None
+
+    monkeypatch.setattr(worker_module, "ensure_schema", _noop)
+
+
 class FakeWorker:
     def __init__(self) -> None:
         self.shutdown_calls = 0

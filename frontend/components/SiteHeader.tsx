@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { GitHubIcon, LibraryIcon } from "@/components/icons";
 import { Wordmark } from "@/components/Wordmark";
 
 export const GITHUB_URL = "https://github.com/rajshah6/arXivisual";
@@ -27,22 +28,34 @@ export function SiteHeader({
       >
         <Wordmark className="h-[22px] w-auto" />
       </Link>
+      {/* The icon links are named by aria-label, with the same words as a
+          hover tooltip. -m-3 p-3 grows each one to a 46px target without
+          moving the glyph, so the gap between them is all target. */}
       <nav aria-label="Site" className="flex items-center gap-6 text-[15px]">
         <Link
           href="/explore"
           prefetch={false}
           aria-current={current === "papers" ? "page" : undefined}
-          className="nav-link"
+          aria-label="All papers"
+          title="All papers"
+          className="nav-link -m-3 block p-3"
         >
-          All papers
+          <LibraryIcon size={22} />
         </Link>
         {arxivUrl ? (
           <a href={arxivUrl} target="_blank" rel="noreferrer" className="nav-link">
             Original on arXiv
           </a>
         ) : (
-          <a href={GITHUB_URL} target="_blank" rel="noreferrer" className="nav-link">
-            GitHub
+          <a
+            href={GITHUB_URL}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="GitHub"
+            title="GitHub"
+            className="nav-link -m-3 block p-3"
+          >
+            <GitHubIcon size={20} />
           </a>
         )}
       </nav>

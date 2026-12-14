@@ -73,6 +73,15 @@ _ADDED_INDEXES = [
 ]
 
 
+# How long a migration DDL statement may wait for its table lock. While an
+# ALTER TABLE waits, every other query on that table queues behind it (Postgres
+# lock queue), so an unbounded wait behind one slow transaction would stall
+# /api/status and the worker. On timeout the statement fails: a new API
+# revision fails its start-up (the old one keeps serving) and the worker
+# retries (temporal_app/worker.py ensure_schema).
+MIGRATION_LOCK_TIMEOUT = "5s"
+
+
 async def migrate_schema(eng=None) -> None:
     """Create missing tables, then add columns and indexes that create_all
     cannot add to an existing table. Safe to run on every start of the API
@@ -80,24 +89,37 @@ async def migrate_schema(eng=None) -> None:
     ORM queries select every mapped column), and safe to run concurrently:
     on Postgres a transaction-scoped advisory lock makes API replicas and the
     worker take turns (concurrent create_all or CREATE INDEX IF NOT EXISTS
-    can still collide on the catalog); SQLite is single-process locally."""
+    can still collide on the catalog); SQLite is single-process locally.
+
+    DDL is issued only for what is actually missing: ALTER TABLE ... ADD
+    COLUMN IF NOT EXISTS still takes an ACCESS EXCLUSIVE lock when the column
+    exists, which would briefly block the table on every restart."""
     eng = eng or engine
     async with eng.begin() as conn:
-        if conn.dialect.name == "postgresql":
+        postgres = conn.dialect.name == "postgresql"
+        if postgres:
+            # Wait for the other migrators without a timeout (each of them is
+            # bounded by the lock_timeout below), then bound our own DDL.
             await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _MIGRATION_LOCK_KEY})
+            await conn.execute(text(f"SET LOCAL lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'"))
         await conn.run_sync(Base.metadata.create_all)
-        if conn.dialect.name == "postgresql":
-            for table, column, sql_type in _ADDED_COLUMNS:
-                await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {sql_type}"))
-        else:
-            for table, column, sql_type in _ADDED_COLUMNS:
-                existing = await conn.run_sync(
-                    lambda sync_conn, t=table: {c["name"] for c in inspect(sync_conn).get_columns(t)}
-                )
-                if column not in existing:
-                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
+
+        def _existing(sync_conn):
+            insp = inspect(sync_conn)
+            tables = {t for t, _, _ in _ADDED_COLUMNS} | {t for _, t, _ in _ADDED_INDEXES}
+            return (
+                {t: {c["name"] for c in insp.get_columns(t)} for t in tables},
+                {t: {i["name"] for i in insp.get_indexes(t)} for t in tables},
+            )
+
+        columns, indexes = await conn.run_sync(_existing)
+        for table, column, sql_type in _ADDED_COLUMNS:
+            if column not in columns[table]:
+                if_missing = "IF NOT EXISTS " if postgres else ""
+                await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {if_missing}{column} {sql_type}"))
         for name, table, column in _ADDED_INDEXES:
-            await conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column})"))
+            if name not in indexes[table]:
+                await conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column})"))
 
 
 async def init_db():

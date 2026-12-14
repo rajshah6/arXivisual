@@ -340,6 +340,8 @@ async def get_status(job_id: str, db: AsyncSession = Depends(get_db)):
     Team 4 polls this endpoint to track progress.
     """
     job = await queries.get_job(db, job_id)
+    if waitlist.enabled():
+        job = await waitlist.resolve_job(db, job)
 
     if job:
         # Build steps_completed from job progress
@@ -364,7 +366,7 @@ async def get_status(job_id: str, db: AsyncSession = Depends(get_db)):
         ]
 
         return StatusResponse(
-            job_id=job.id,
+            job_id=job_id,
             arxiv_id=job.paper_id or "unknown",
             status=JobStatus(job.status),
             progress=progress,

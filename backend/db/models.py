@@ -117,3 +117,11 @@ class PaperRequest(Base):
     submitted_at = Column(DateTime, nullable=False, index=True)
     claimed_at = Column(DateTime)
     sent_at = Column(DateTime)
+
+
+class PaperJobAlias(Base):
+    """A second tracking link for an existing workflow, with no new charge."""
+    __tablename__ = "paper_job_aliases"
+
+    job_id = Column(String, primary_key=True)
+    target_id = Column(String, ForeignKey("processing_jobs.id"), nullable=False)

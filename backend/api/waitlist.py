@@ -16,7 +16,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 import analytics
 from db import queries
-from db.models import PaperRequest, ProcessingJob, Visualization
+from db.models import PaperJobAlias, PaperRequest, ProcessingJob, Visualization
 from db.queries import _utcnow_naive
 
 from . import temporal_client, throttle
@@ -47,7 +47,8 @@ async def submit(db, arxiv_id, fingerprint):
     now = _utcnow_naive()
     prior = (await db.execute(
         select(PaperRequest, ProcessingJob.status)
-        .outerjoin(ProcessingJob, ProcessingJob.id == PaperRequest.job_id)
+        .outerjoin(PaperJobAlias, PaperJobAlias.job_id == PaperRequest.job_id)
+        .outerjoin(ProcessingJob, ProcessingJob.id == func.coalesce(PaperJobAlias.target_id, PaperRequest.job_id))
         .where(PaperRequest.arxiv_id == arxiv_id)
         .order_by(PaperRequest.submitted_at.desc()).limit(1)
     )).first()
@@ -74,6 +75,7 @@ async def submit(db, arxiv_id, fingerprint):
         cutoff = now - timedelta(seconds=limit.window_seconds)
         used = await db.scalar(select(func.count()).select_from(PaperRequest).where(
             PaperRequest.fingerprint == fingerprint,
+            PaperRequest.job_id.not_in(select(PaperJobAlias.job_id)),
             or_(PaperRequest.claimed_at >= cutoff, PaperRequest.claimed_at.is_(None)),
         ))
         if used >= limit.max_events:
@@ -138,6 +140,39 @@ async def _claim(db):
     return item
 
 
+async def resolve_job(db, job):
+    if job and job.error == queries.JOB_DUPLICATE_ERROR:
+        alias = await db.get(PaperJobAlias, job.id)
+        if alias:
+            return await db.get(ProcessingJob, alias.target_id)
+    return job
+
+
+async def link_existing(db, item, client, run_id):
+    """Distinguish a lost acknowledgement from a different request for this paper."""
+    from temporal_app.activities import PipelineInput
+
+    handle = client.get_workflow_handle(f"paper-{item.arxiv_id}", run_id=run_id)
+    history = await handle.fetch_history()
+    payloads = history.events[0].workflow_execution_started_event_attributes.input.payloads
+    original, = await client.data_converter.decode(payloads, [PipelineInput])
+    if original.arxiv_id != item.arxiv_id:
+        raise ValueError("Unexpected workflow paper")
+    if original.job_id == item.job_id:
+        return False
+    await _lock(db)
+    target = await db.get(ProcessingJob, original.job_id)
+    job = await db.get(ProcessingJob, item.job_id)
+    if not target or not job or job.status != "queued" or job.paper_id is not None:
+        raise ValueError("Cannot link duplicate job")
+    db.add(PaperJobAlias(job_id=item.job_id, target_id=target.id))
+    job.status = "failed"
+    job.error = queries.JOB_DUPLICATE_ERROR
+    item.sent_at = _utcnow_naive()
+    await db.commit()
+    return True
+
+
 async def dispatch_one(db):
     from temporal_app.activities import PipelineInput
     from temporal_app.workflows import TASK_QUEUE, PaperPipelineWorkflow
@@ -152,9 +187,10 @@ async def dispatch_one(db):
                 PaperPipelineWorkflow.run, PipelineInput(job_id=item.job_id, arxiv_id=item.arxiv_id),
                 id=f"paper-{item.arxiv_id}", task_queue=TASK_QUEUE,
             )
-    except WorkflowAlreadyStartedError:
-        # The prior attempt reached Temporal before the API lost its reply.
-        pass
+    except WorkflowAlreadyStartedError as exc:
+        async with asyncio.timeout(20):
+            if await link_existing(db, item, client, exc.run_id or None):
+                return True
     except Exception:
         logger.warning("Temporal unavailable — retaining verified paper for retry")
         temporal_client.reset_temporal_client()

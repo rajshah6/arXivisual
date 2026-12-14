@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -26,8 +26,10 @@ async def queue(monkeypatch):
         await conn.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     start = AsyncMock()
-    monkeypatch.setattr(temporal_client, "get_temporal_client",
-                        AsyncMock(return_value=SimpleNamespace(start_workflow=start)))
+    handle = Mock(fetch_history=AsyncMock())
+    client = SimpleNamespace(start_workflow=start, get_workflow_handle=Mock(return_value=handle),
+                             data_converter=SimpleNamespace(decode=AsyncMock()))
+    monkeypatch.setattr(temporal_client, "get_temporal_client", AsyncMock(return_value=client))
     monkeypatch.setenv("USE_TEMPORAL", "1")
     monkeypatch.setenv("TURNSTILE_SECRET_KEY", "test")
     monkeypatch.setenv("PAPER_WAITLIST_ENABLED", "1")
@@ -120,6 +122,8 @@ async def test_lost_start_reply_reuses_the_same_reservation(queue, monkeypatch):
         ticket = await db.get(PaperRequest, a.job_id)
         ticket.claimed_at -= timedelta(minutes=2)
         await db.commit()
+        client = await temporal_client.get_temporal_client()
+        client.data_converter.decode.return_value = [start.await_args.args[1]]
         start.side_effect = WorkflowAlreadyStartedError("paper-1201.00001", "PaperPipelineWorkflow")
         assert await waitlist.dispatch_one(db)
         assert not await waitlist.dispatch_one(db)
@@ -175,3 +179,22 @@ async def test_playable_paper_never_spends_another_slot(queue):
         cached = await waitlist.submit(db, "paper", "one")
         assert cached.status == "completed" and cached.job_id == "original"
         assert not await waitlist.dispatch_one(db)
+
+
+async def test_pre_queue_workflow_and_new_ticket_share_status_and_no_charge(queue, monkeypatch):
+    sessions, start = queue
+    monkeypatch.setattr(waitlist.throttle.per_ip_daily_limiter, "max_events", 1)
+    async with sessions() as db:
+        original = await queries.create_job(db, "1201.00001")
+        ticket = await waitlist.submit(db, "1201.00001", "one")
+        client = await temporal_client.get_temporal_client()
+        client.data_converter.decode.return_value = [SimpleNamespace(job_id=original, arxiv_id="1201.00001")]
+        start.side_effect = WorkflowAlreadyStartedError("paper-1201.00001", "PaperPipelineWorkflow")
+        assert await waitlist.dispatch_one(db)
+    async with sessions() as db:
+        await queries.update_job_status(db, original, status="processing", progress=0.42)
+        status = await routes.get_status(ticket.job_id, db)
+        assert status.job_id == ticket.job_id and status.status == "processing" and status.progress == 0.42
+        assert await queries.count_jobs_created_since(db, queries._utcnow_naive() - timedelta(hours=1)) == 1
+        assert (await waitlist.submit(db, "1201.00001", "one")).job_id == ticket.job_id
+        assert (await waitlist.submit(db, "1201.00002", "one")).status == "queued"

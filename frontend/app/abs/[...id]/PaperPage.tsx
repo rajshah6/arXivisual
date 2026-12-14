@@ -160,6 +160,7 @@ export function PaperPage({
   const previewRef = useRef<Paper | null>(null);
   const pollTickRef = useRef(0);
   const notifier = useCompletionNotifier();
+  const ticketKey = `arxivisual:pending:${arxivId}`;
 
   const loadPaper = useCallback(async () => {
     if (!arxivId) {
@@ -174,6 +175,22 @@ export function PaperPage({
     }
 
     try {
+      // A reload can happen while the request is still waiting for a slot.
+      // Storage is optional, and a stale ticket must never block a new try.
+      try {
+        const ticket = sessionStorage.getItem(ticketKey);
+        if (ticket) {
+          const previous = await getProcessingStatus(ticket);
+          if (previous.status === "queued" || previous.status === "processing") {
+            setJobId(ticket);
+            setState({ type: "processing", status: toProcessingStatus(previous) });
+            return;
+          }
+          sessionStorage.removeItem(ticketKey);
+        }
+      } catch {
+        // Fall through to the normal paper lookup.
+      }
       const paper = await getPaper(arxivId);
       if (paper) {
         setState({ type: "ready", paper });
@@ -187,7 +204,7 @@ export function PaperPage({
         message: err instanceof Error ? err.message : "Failed to load paper",
       });
     }
-  }, [arxivId]);
+  }, [arxivId, ticketKey]);
 
   const startProcessing = useCallback(async (turnstileToken?: string | null) => {
     if (!arxivId || startingJob) return;
@@ -200,6 +217,11 @@ export function PaperPage({
       // paper_failed_server) carry, so without it the browser and server
       // funnels cannot be joined.
       track("paper_start", { arxiv_id: arxivId, job_id: response.job_id });
+      try {
+        sessionStorage.setItem(ticketKey, response.job_id);
+      } catch {
+        // A storage restriction cannot undo the accepted request.
+      }
       setJobId(response.job_id);
       setState({
         type: "processing",
@@ -227,7 +249,7 @@ export function PaperPage({
     } finally {
       setStartingJob(false);
     }
-  }, [arxivId, startingJob]);
+  }, [arxivId, startingJob, ticketKey]);
 
   // Demo run: progress goes 0 to 100% over five seconds, holds for a beat on
   // "Almost ready", then the paper opens.
@@ -266,20 +288,24 @@ export function PaperPage({
 
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let waiting = false;
     const schedule = () => {
       if (cancelled) return;
-      timer = setTimeout(poll, pollTickRef.current < 15 ? 2000 : 5000);
+      timer = setTimeout(poll, waiting ? 15000 : pollTickRef.current < 15 ? 2000 : 5000);
     };
     const poll = async () => {
       if (cancelled) return;
       let done = false;
       try {
         const response = await getProcessingStatus(jobId);
+        if (cancelled) return;
+        waiting = response.status === "queued";
         const status = toProcessingStatus(response);
 
         if (response.status === "completed") {
-          done = true;
+          // Retry transient fetch failures instead of stopping the poll forever.
           const paper = await getPaper(arxivId);
+          done = true;
           if (paper) {
             track("paper_ready", { arxiv_id: arxivId, job_id: jobId, videos: countVideos(paper) });
             notifier.fire("Your paper is ready", "The visualizations finished rendering — come take a look.");
@@ -629,14 +655,17 @@ function ProcessingState({
     ? "done"
     : (["reading", "writing", "rendering"] as const)[currentIndex];
   const step = status.current_step || "Starting";
+  const queued = status.status === "queued";
 
   return (
     <div>
       <div className="shell pb-5 pt-1 sm:pt-3">
         <h1 className="title max-w-[44ch] text-[clamp(21px,2.2vw,29px)]">
-          {finished ? "Almost ready" : current.headline}
+          {queued ? "Your paper is in the queue" : finished ? "Almost ready" : current.headline}
         </h1>
-        <p className="mt-1.5 text-[15px] text-quiet">{finished ? "Opening the paper." : current.detail}</p>
+        <p className="mt-1.5 text-[15px] text-quiet">{queued
+          ? "You can close this tab. Come back to this link to read the paper."
+          : finished ? "Opening the paper." : current.detail}</p>
       </div>
 
       <div className="stage-wrap">
@@ -657,7 +686,7 @@ function ProcessingState({
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(p * 100)}
-          aria-valuetext={`${current.label}, ${Math.round(p * 100)} percent`}
+          aria-valuetext={queued ? step : `${current.label}, ${Math.round(p * 100)} percent`}
           className="timeline pointer-events-none"
         >
           {PIPELINE_PHASES.map((phase, i) => {
@@ -699,7 +728,7 @@ function ProcessingState({
               : step}
           </p>
           <p className="tabular text-quiet">
-            {finished || isDemo ? "" : formatTimeLeft(estimateSecondsLeft(status))}
+            {finished || isDemo || queued ? "" : formatTimeLeft(estimateSecondsLeft(status))}
           </p>
         </div>
 

@@ -19,6 +19,40 @@ export const API_BASE =
     ? "https://arxivisual-api.purplepond-ac9e2dc5.eastus2.azurecontainerapps.io"
     : "http://localhost:8000");
 
+/**
+ * A refusal from the API. The message keeps the "[status] sentence" shape the
+ * UI and PostHog already rely on (ErrorState strips the prefix, the prefix
+ * keeps `paper_start_rejected.reason` sliceable); `status` is for code that
+ * must tell a 401 (sign in again) from everything else.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, detail: string) {
+    super(`[${status}] ${detail}`);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/**
+ * Turn a failed response into an ApiError carrying FastAPI's
+ * {"detail": "..."} sentence (503 Temporal outage, 429 rate limit, Turnstile,
+ * sign-in and budget-cap rejections all carry one) instead of raw JSON.
+ * Retry-After is not read: the API is cross-origin and CORS does not expose
+ * it; the sentences already say when to retry.
+ */
+export async function apiError(res: Response, fallback: string): Promise<ApiError> {
+  const errorText = await res.text().catch(() => "");
+  let detail = errorText.slice(0, 300);
+  try {
+    const body = JSON.parse(errorText);
+    if (typeof body?.detail === "string") detail = body.detail;
+  } catch {
+    // Non-JSON body (proxy or gateway page): keep the truncated text.
+  }
+  return new ApiError(res.status, detail || fallback);
+}
+
 // === Types matching backend schemas ===
 
 export type JobStatus = "queued" | "processing" | "completed" | "failed";
@@ -124,7 +158,8 @@ function resolveVideoUrl(url: string | undefined | null): string | undefined {
  */
 export async function processArxivPaper(
   arxivId: string,
-  turnstileToken?: string | null
+  turnstileToken?: string | null,
+  sessionToken?: string | null
 ): Promise<ProcessResponse> {
   if (USE_MOCK) {
     // Simulate API delay
@@ -137,28 +172,17 @@ export async function processArxivPaper(
     };
   }
 
+  // The session (lib/auth.ts) rides in a header, not a cookie: the API is on
+  // another site, where a cookie of ours would be a dropped third-party one.
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
   const res = await fetch(`${API_BASE}/api/process`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ arxiv_id: arxivId, turnstile_token: turnstileToken ?? null }),
   });
 
-  if (!res.ok) {
-    const errorText = await res.text();
-    // Show FastAPI's {"detail": "..."} sentence (503 Temporal outage, 429 rate
-    // limit, Turnstile and budget-cap rejections all carry one) instead of raw
-    // JSON. The "[status]" prefix keeps paper_start_rejected.reason sliceable
-    // in PostHog. Retry-After is not read: the API is cross-origin and CORS
-    // does not expose it; the 503 detail already says when to retry.
-    let detail = errorText.slice(0, 300);
-    try {
-      const body = JSON.parse(errorText);
-      if (typeof body?.detail === "string") detail = body.detail;
-    } catch {
-      // Non-JSON body (proxy or gateway page): keep the truncated text.
-    }
-    throw new Error(`[${res.status}] ${detail || "Failed to start processing."}`);
-  }
+  if (!res.ok) throw await apiError(res, "Failed to start processing.");
 
   return res.json();
 }

@@ -5,6 +5,7 @@ import { useEffect, useState, useCallback, useMemo, useRef, use } from "react";
 import { Reader } from "@/components/reader/Reader";
 import { PaperScene, type ScenePhase } from "@/components/reader/PaperScene";
 import { ReaderLoading } from "@/components/reader/ReaderLoading";
+import { AccountLine, SignInPrompt, useStartAccess } from "@/components/SignInGate";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 import { TURNSTILE_ACTION, TurnstileWidget, isTurnstileConfigured, turnstileCData } from "@/components/TurnstileWidget";
@@ -13,11 +14,13 @@ import { isArxivId, normalizeArxivId } from "@/lib/arxiv-id";
 import { track } from "@/lib/analytics";
 import { DEMO_PAPER_IDS, getDemoPaper } from "@/lib/mock-data";
 import {
+  ApiError,
   getPaper,
   processArxivPaper,
   getProcessingStatus,
   toProcessingStatus,
 } from "@/lib/api";
+import { clearSession, getSession } from "@/lib/auth";
 
 // The three demo papers are bundled with the site and need no processing.
 // They still open with a short simulated run, so a first-time visitor sees
@@ -154,6 +157,18 @@ export function PaperPage({
   const [state, setState] = useState<PageState>({ type: "loading" });
   const [jobId, setJobId] = useState<string | null>(null);
   const [startingJob, setStartingJob] = useState(false);
+  // Set when the API answers a start with 401: ask for sign-in on the start
+  // screen ("expired" = there was a session and it is no longer accepted).
+  // `?signin=1` asks up front: it is how sign-in gets tried on production
+  // while the API does not require it yet (docs/DEPLOY.md, sign-in rollout).
+  // Read once on the client; the start screen is never part of the server
+  // render (this component starts in "loading"), so nothing can mismatch.
+  const [signInPrompt, setSignInPrompt] = useState<"required" | "expired" | null>(() =>
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("signin") === "1"
+      ? "required"
+      : null,
+  );
   // Live paper preview while processing (sections appear at ~30% progress,
   // videos pop in during the render phase). Ref, not state: the poll effect's
   // closure would otherwise go stale between status ticks.
@@ -192,9 +207,11 @@ export function PaperPage({
   const startProcessing = useCallback(async (turnstileToken?: string | null) => {
     if (!arxivId || startingJob) return;
     setStartingJob(true);
+    // Read at click time: the session may have changed since this rendered.
+    const session = getSession();
 
     try {
-      const response = await processArxivPaper(arxivId, turnstileToken);
+      const response = await processArxivPaper(arxivId, turnstileToken, session?.token);
       // Emitted once the job exists, not on click: job_id is the only key the
       // server-side events (paper_accepted / paper_completed /
       // paper_failed_server) carry, so without it the browser and server
@@ -213,13 +230,21 @@ export function PaperPage({
         },
       });
     } catch (err) {
-      console.error("Error starting processing:", err);
       // No job was created (rate limit, Turnstile, budget fuse, network), so
       // there is no paper_start; keep the rejected click visible on its own.
       track("paper_start_rejected", {
         arxiv_id: arxivId,
         reason: (err instanceof Error ? err.message : String(err)).slice(0, 200),
       });
+      if (err instanceof ApiError && err.status === 401) {
+        // Not a failure: the API wants a session (or a fresh one). Drop the
+        // dead one and stay on the start screen, which now asks for sign-in.
+        clearSession(session?.token);
+        setSignInPrompt(session ? "expired" : "required");
+        setState({ type: "not_found", arxivId });
+        return;
+      }
+      console.error("Error starting processing:", err);
       setState({
         type: "error",
         message: err instanceof Error ? err.message : "Failed to start processing",
@@ -400,6 +425,7 @@ export function PaperPage({
             absUrl={absUrl}
             onProcess={startProcessing}
             starting={startingJob}
+            signInPrompt={signInPrompt}
           />
         )}
 
@@ -458,13 +484,16 @@ function NotFoundState({
   absUrl,
   onProcess,
   starting,
+  signInPrompt,
 }: {
   arxivId: string;
   absUrl: string;
   onProcess: (turnstileToken?: string | null) => void;
   starting: boolean;
+  signInPrompt: "required" | "expired" | null;
 }) {
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const access = useStartAccess(signInPrompt !== null);
 
   // Anything can be typed after /abs/. Say so plainly instead of offering to
   // visualize something arXiv has never heard of.
@@ -484,7 +513,21 @@ function NotFoundState({
     );
   }
 
-  const waitingForCheck = isTurnstileConfigured() && !turnstileToken;
+  // Three ways this screen can stand (components/SignInGate.tsx):
+  //   gate     starting needs a session and there is none: Google's button
+  //            replaces Start, and Turnstile is not mounted yet (its token is
+  //            single-use and would only age while the person signs in)
+  //   blocked  signed in, but the account is out of papers or disabled
+  //   ready    Start, as it always was (plus who is signed in, if anyone)
+  const gate = access.mustSignIn && access.session === null;
+  const blocked = access.accountError !== null || access.account?.remaining === 0;
+  const canStart = !access.checking && !gate && !blocked;
+  const waitingForCheck = canStart && isTurnstileConfigured() && !turnstileToken;
+  const arxivLink = (
+    <a href={absUrl} target="_blank" rel="noreferrer" className="link text-[15px]">
+      Read the original on arXiv
+    </a>
+  );
   return (
     <StateScreen arxivId={arxivId} headline="This paper hasn’t been animated yet.">
       <p className="mt-6 max-w-[54ch] text-[17px] leading-relaxed text-copy">
@@ -492,20 +535,41 @@ function NotFoundState({
       </p>
 
       <div className="mt-8">
-        <TurnstileWidget onToken={setTurnstileToken} action={TURNSTILE_ACTION} cData={turnstileCData(arxivId)} />
-        <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-4">
-          <button
-            type="button"
-            onClick={() => onProcess(turnstileToken)}
-            disabled={starting || waitingForCheck}
-            className="btn btn-primary"
-          >
-            {starting ? "Starting" : waitingForCheck ? "Checking you’re human" : "Visualize paper"}
-          </button>
-          <a href={absUrl} target="_blank" rel="noreferrer" className="link text-[15px]">
-            Read the original on arXiv
-          </a>
-        </div>
+        {gate ? (
+          <>
+            <SignInPrompt
+              arxivId={arxivId}
+              clientId={access.config?.googleClientId ?? null}
+              dailyLimit={access.config?.dailyLimit ?? null}
+              expired={signInPrompt === "expired"}
+            />
+            <div className="mt-6">{arxivLink}</div>
+          </>
+        ) : (
+          <>
+            {canStart && (
+              <TurnstileWidget onToken={setTurnstileToken} action={TURNSTILE_ACTION} cData={turnstileCData(arxivId)} />
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-4">
+              <button
+                type="button"
+                onClick={() => onProcess(turnstileToken)}
+                disabled={starting || !canStart || waitingForCheck}
+                className="btn btn-primary"
+              >
+                {starting ? "Starting" : waitingForCheck ? "Checking you’re human" : "Visualize paper"}
+              </button>
+              {arxivLink}
+            </div>
+            {access.session && (
+              <AccountLine
+                session={access.session}
+                account={access.account}
+                accountError={access.accountError}
+              />
+            )}
+          </>
+        )}
       </div>
     </StateScreen>
   );

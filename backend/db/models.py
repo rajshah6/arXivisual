@@ -94,6 +94,11 @@ class ProcessingJob(Base):
 
     id = Column(String, primary_key=True)
     paper_id = Column(String, ForeignKey("papers.id"), nullable=True)
+    # The requested paper, set at creation. paper_id stays NULL until ingest
+    # links it (FK), so without this a job still waiting in the queue could
+    # not be found by paper and a retry started a second job. No FK on
+    # purpose: the papers row does not exist yet.
+    arxiv_id = Column(String, nullable=True, index=True)
     status = Column(String, default="queued")  # queued, processing, completed, failed
     progress = Column(Float, default=0.0)  # 0.0 to 1.0
     sections_completed = Column(Integer, default=0)

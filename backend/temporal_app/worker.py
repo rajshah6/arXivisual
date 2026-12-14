@@ -115,6 +115,17 @@ def install_shutdown_handlers(
 
 
 async def main() -> None:
+    # The worker's queries select every mapped column, so a column the API
+    # has not added yet (it migrates on start too) would fail every activity.
+    # Whichever app starts first adds it; a failure here is logged, not
+    # fatal, because the API's start will add it as well.
+    try:
+        from db.connection import migrate_schema
+
+        await migrate_schema()
+    except Exception:
+        logger.exception("Schema migration on worker start failed; continuing")
+
     address = os.getenv("TEMPORAL_ADDRESS", "localhost:7233")
     namespace = os.getenv("TEMPORAL_NAMESPACE", "default")
     render_concurrency = parse_render_concurrency()

@@ -327,11 +327,11 @@ async def test_duplicate_race_points_the_caller_at_the_live_job(harness, db, mon
     live_id = first.json()["job_id"]
     assert throttle.recent_jobs.get("2401.10011") == live_id
 
-    # Request 2 raced past the cheap dedupe check before request 1 recorded
-    # its job (simulated: the check-time map read misses, every later read
-    # hits), so it creates its own row and Temporal refuses the second
-    # workflow. The DB cannot name the winner yet: ingest has not linked the
-    # paper, so get_active_job_for_paper finds nothing.
+    # Request 2 raced past BOTH cheap dedupe checks before request 1 recorded
+    # its job (simulated: the check-time map read and DB lookup miss, every
+    # later read hits), so it creates its own row and Temporal refuses the
+    # second workflow. The DB now names the winner by job.arxiv_id even
+    # though ingest has not linked the paper yet.
     real_get = throttle.recent_jobs.get
     misses = {"left": 1}
 
@@ -341,7 +341,17 @@ async def test_duplicate_race_points_the_caller_at_the_live_job(harness, db, mon
             return None
         return real_get(arxiv_id, now)
 
+    real_active = queries.get_active_job_for_paper
+    db_misses = {"left": 1}
+
+    async def racing_active(db_, arxiv_id, **kw):
+        if db_misses["left"]:
+            db_misses["left"] -= 1
+            return None
+        return await real_active(db_, arxiv_id, **kw)
+
     monkeypatch.setattr(throttle.recent_jobs, "get", racing_get)
+    monkeypatch.setattr(queries, "get_active_job_for_paper", racing_active)
     _use(FakeTemporal(error=WorkflowAlreadyStartedError("paper-2401.10011", "PaperPipelineWorkflow")))
     second = await _submit(harness["client"], "2401.10011")
 

@@ -7,11 +7,27 @@ socket-blocking fixture is tracked in the backlog under Testing & CI.)
 
 import os
 
+import pytest
+
 os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
 # Product analytics (PostHog) and Application Insights are NO-OPs without
 # their env vars; make sure a developer's shell never switches them on here.
 os.environ.pop("POSTHOG_API_KEY", None)
 os.environ.pop("APPLICATIONINSIGHTS_CONNECTION_STRING", None)
+
+
+@pytest.fixture(autouse=True)
+def _worker_skips_schema_migration(monkeypatch):
+    """The Temporal worker's main() migrates the schema before polling. Any
+    test that runs main() with a fake Client/Worker must not migrate the
+    real database (it created ./arxiviz.db). Tests of the migration itself
+    put the real function back (see test_retry_while_queued.py)."""
+    from temporal_app import worker
+
+    async def _noop():
+        return None
+
+    monkeypatch.setattr(worker, "ensure_schema", _noop)
 
 
 def make_fake_http_client(responses: dict):

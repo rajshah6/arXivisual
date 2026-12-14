@@ -28,6 +28,9 @@ from api.routes import router
 from db import connection, queries
 from db.connection import get_db
 from db.models import Base, ProcessingJob
+from temporal_app.worker import (
+    ensure_schema as real_ensure_schema,  # conftest stubs the module attr
+)
 
 PAPER = "2612.11111"
 
@@ -202,7 +205,7 @@ async def test_worker_retries_the_migration_before_polling(monkeypatch):
 
     monkeypatch.setattr(connection, "migrate_schema", _flaky)
     monkeypatch.setattr(worker_module, "SCHEMA_RETRY_DELAY_S", 0)
-    await worker_module.ensure_schema()
+    await real_ensure_schema()
     assert calls["n"] == 3
 
 
@@ -221,6 +224,7 @@ async def test_worker_refuses_to_start_without_the_schema(monkeypatch):
     monkeypatch.setattr(connection, "migrate_schema", _down)
     monkeypatch.setattr(worker_module, "SCHEMA_RETRY_DELAY_S", 0)
     monkeypatch.setattr(worker_module, "Worker", _Worker)
+    monkeypatch.setattr(worker_module, "ensure_schema", real_ensure_schema)
     with pytest.raises(ConnectionError):
         await worker_module.main()
     assert built == []  # never started polling

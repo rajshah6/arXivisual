@@ -600,6 +600,15 @@ resource "azurerm_container_app" "worker" {
     # each replica's pool is capped at 8 (DB_POOL_SIZE + DB_MAX_OVERFLOW, last
     # env blocks below), so 5 x 8 + api 2 x 15 + Temporal 16 = 86 of
     # max_connections = 100 (database.tf). The old 3 x 15 was already 91.
+    #
+    # ORDER: the pool cap only works on a worker image that reads
+    # DB_POOL_SIZE / DB_MAX_OVERFLOW (backend/db/connection.py), and this
+    # file does not set the worker's image (ignore_changes above; and
+    # deploy-backend.yml rolls only the API). Roll arxivisual-worker to such
+    # an image FIRST, while max_replicas is still 3, and check it with
+    #   az containerapp show -n arxivisual-worker -g arxivisual-rg \
+    #     --query "properties.template.containers[0].image" -o tsv
+    # then apply this. On an older image the env is ignored and 5 x 15 = 75.
     min_replicas = 1
     max_replicas = 5
     # Time between SIGTERM and SIGKILL on scale-in or a revision roll. The

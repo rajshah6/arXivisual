@@ -7,6 +7,9 @@ Runs two workers on one event loop:
 - ``paper-render``: the CPU-heavy render activity only, capped at
   RENDER_CONCURRENCY (same knob as the legacy path). Temporal server queues any
   surplus renders — backpressure without shared semaphores.
+- ``paper-repair``: the visual-QA repair activity only (an LLM call plus a
+  video fetch), capped at REPAIR_CONCURRENCY, so a repair pass can never hold
+  the pipeline slots that the next paper's ingest needs.
 
 Deployed as its own Container App (same image as the API, different command),
 which also moves rendering OFF the API container — /api/status polling no
@@ -50,7 +53,12 @@ from temporal_app.activities import (
     repair_visualization_code,
     update_render_progress,
 )
-from temporal_app.workflows import RENDER_TASK_QUEUE, TASK_QUEUE, PaperPipelineWorkflow
+from temporal_app.workflows import (
+    RENDER_TASK_QUEUE,
+    REPAIR_TASK_QUEUE,
+    TASK_QUEUE,
+    PaperPipelineWorkflow,
+)
 
 # Module-level so a test can assert every activity the workflow references is
 # registered: an activity invoked but not registered fails with NotFoundError
@@ -61,10 +69,29 @@ PIPELINE_ACTIVITIES = [
     update_render_progress,
     finalize_job,
     mark_job_failed,
+    # Still registered here for workflows that scheduled a repair on the
+    # pipeline queue before REPAIR_TASK_QUEUE existed (workflow.patched in
+    # workflows.py). New workflows never send it here; remove once no
+    # pre-change workflow can still be running (STALE_JOB_HOURS, 3 h).
     repair_visualization_code,
     record_render_failure,
 ]
 RENDER_ACTIVITIES = [render_visualization]
+REPAIR_ACTIVITIES = [repair_visualization_code]
+
+# Pipeline activities mostly wait on the LLM (ingest, generation) or are tiny
+# DB writes (progress, finalize), so 2 per 2 vCPU replica left the CPU idle
+# while new papers queued. 4 with repairs moved out (REPAIR_ACTIVITIES).
+DEFAULT_PIPELINE_CONCURRENCY = 4
+DEFAULT_REPAIR_CONCURRENCY = 3
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except ValueError:
+        logging.getLogger(__name__).warning("Invalid %s; using %d", name, default)
+        return default
 
 # How long a draining worker lets in-flight activities finish after SIGTERM
 # before cancelling them. Scale-in and revision rolls send SIGTERM; with no
@@ -145,7 +172,8 @@ async def main() -> None:
     # other on the shared box until the activity timeout fires. Two papers
     # generating at once is the sweet spot for this host; the rest queue on the
     # Temporal server — which is exactly what it's for.
-    pipeline_concurrency = max(1, int(os.getenv("PIPELINE_CONCURRENCY", "2")))
+    pipeline_concurrency = _positive_int_env("PIPELINE_CONCURRENCY", DEFAULT_PIPELINE_CONCURRENCY)
+    repair_concurrency = _positive_int_env("REPAIR_CONCURRENCY", DEFAULT_REPAIR_CONCURRENCY)
     pipeline_worker = Worker(
         client,
         task_queue=TASK_QUEUE,
@@ -161,14 +189,23 @@ async def main() -> None:
         max_concurrent_activities=render_concurrency,
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
     )
-    install_shutdown_handlers(asyncio.get_running_loop(), [pipeline_worker, render_worker])
+    repair_worker = Worker(
+        client,
+        task_queue=REPAIR_TASK_QUEUE,
+        activities=REPAIR_ACTIVITIES,
+        max_concurrent_activities=repair_concurrency,
+        graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
+    )
+    workers = [pipeline_worker, render_worker, repair_worker]
+    install_shutdown_handlers(asyncio.get_running_loop(), workers)
 
     logger.info(
-        "Workers running: %s (pipeline), %s (render, max %d concurrent)",
-        TASK_QUEUE, RENDER_TASK_QUEUE, render_concurrency,
+        "Workers running: %s (pipeline, max %d), %s (render, max %d), %s (repair, max %d)",
+        TASK_QUEUE, pipeline_concurrency, RENDER_TASK_QUEUE, render_concurrency,
+        REPAIR_TASK_QUEUE, repair_concurrency,
     )
     try:
-        await asyncio.gather(pipeline_worker.run(), render_worker.run())
+        await asyncio.gather(*(w.run() for w in workers))
     finally:
         # Flush queued product events before the process goes away.
         analytics.shutdown()

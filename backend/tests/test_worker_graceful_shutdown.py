@@ -48,7 +48,7 @@ def test_drain_fits_inside_the_container_grace_period():
     assert timedelta(0) < worker_module.GRACEFUL_SHUTDOWN < timedelta(seconds=600)
 
 
-def test_main_passes_the_drain_timeout_to_both_workers(monkeypatch):
+def test_main_passes_the_drain_timeout_to_every_worker(monkeypatch):
     built = []
 
     class RecordingWorker:
@@ -70,5 +70,5 @@ def test_main_passes_the_drain_timeout_to_both_workers(monkeypatch):
     monkeypatch.setattr(worker_module, "Client", FakeClient)
     monkeypatch.setattr(worker_module.analytics, "shutdown", lambda: None)
     asyncio.run(worker_module.main())
-    assert len(built) == 2
+    assert len(built) == 3  # pipeline, render, repair
     assert all(kw["graceful_shutdown_timeout"] == worker_module.GRACEFUL_SHUTDOWN for kw in built)

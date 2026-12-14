@@ -22,7 +22,12 @@ from temporal_app.activities import (
     RenderResult,
     RepairInput,
 )
-from temporal_app.workflows import RENDER_TASK_QUEUE, TASK_QUEUE, PaperPipelineWorkflow
+from temporal_app.workflows import (
+    RENDER_TASK_QUEUE,
+    REPAIR_TASK_QUEUE,
+    TASK_QUEUE,
+    PaperPipelineWorkflow,
+)
 
 requires_temporal = pytest.mark.skipif(
     os.getenv("TEMPORAL_TESTS") != "1",
@@ -217,18 +222,22 @@ class TestRepairLoop:
         @activity.defn(name="mark_job_failed")
         async def failed(params: PipelineInput) -> None: ...
 
-        return [ingest, generate, progress, finalize, failed, repair], [render]
+        # Repair is NOT on the pipeline worker: a test that still found it
+        # there would pass while production repairs had no poller.
+        return [ingest, generate, progress, finalize, failed], [render], [repair]
 
     def _run(self, calls, **kw):
         from temporalio.testing import WorkflowEnvironment
         from temporalio.worker import Worker
 
         async def go():
-            pipeline_acts, render_acts = self._acts(calls, **kw)
+            pipeline_acts, render_acts, repair_acts = self._acts(calls, **kw)
             async with await WorkflowEnvironment.start_local() as env, Worker(
                 env.client, task_queue=TASK_QUEUE,
                 workflows=[PaperPipelineWorkflow], activities=pipeline_acts,
-            ), Worker(env.client, task_queue=RENDER_TASK_QUEUE, activities=render_acts):
+            ), Worker(env.client, task_queue=RENDER_TASK_QUEUE, activities=render_acts), Worker(
+                env.client, task_queue=REPAIR_TASK_QUEUE, activities=repair_acts,
+            ):
                 return await env.client.execute_workflow(
                     PaperPipelineWorkflow.run,
                     PipelineInput(job_id="job_r", arxiv_id="1706.03762"),

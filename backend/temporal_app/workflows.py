@@ -51,6 +51,14 @@ with workflow.unsafe.imports_passed_through():
 
 TASK_QUEUE = "paper-pipeline"
 RENDER_TASK_QUEUE = "paper-render"
+# Repairs get their own line. On the pipeline queue a paper's repair pass
+# (one LLM call of up to 18 min per flagged video, all started at once) took
+# every pipeline slot, and the next paper's ingest, a minute of work, waited
+# behind it: the reader saw "Queued for processing" for as long as that took.
+REPAIR_TASK_QUEUE = "paper-repair"
+# workflow.patched() marker: workflows that scheduled a repair on the pipeline
+# queue before this change replay that way; new ones use REPAIR_TASK_QUEUE.
+_REPAIR_QUEUE_PATCH = "repair-own-queue"
 
 # Transient infra faults (network, DB hiccup) get one automatic retry.
 _INFRA_RETRY = RetryPolicy(maximum_attempts=2)
@@ -205,6 +213,7 @@ class PaperPipelineWorkflow:
     async def _repair_one(self, job_id: str, result: RenderResult, code: str) -> bool:
         """Repair one defective visualization; returns True if the re-render
         came back defect-free. Never raises — original video stays on failure."""
+        repair_queue = REPAIR_TASK_QUEUE if workflow.patched(_REPAIR_QUEUE_PATCH) else TASK_QUEUE
         try:
             fixed_code = await workflow.execute_activity(
                 repair_visualization_code,
@@ -217,6 +226,7 @@ class PaperPipelineWorkflow:
                 # 18 min: vision-grounded repair (frames + 16k reasoning budget)
                 # measured slower than the text path — a 10-min cap timed out a
                 # repair that was on track in the first production benchmark.
+                task_queue=repair_queue,
                 start_to_close_timeout=timedelta(minutes=18),
                 heartbeat_timeout=_RENDER_HEARTBEAT,
                 retry_policy=_NO_RETRY,  # a repair is one LLM call — don't double-spend

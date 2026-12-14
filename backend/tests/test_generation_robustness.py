@@ -246,7 +246,10 @@ def test_every_workflow_activity_is_registered_on_a_worker():
 
     from temporal_app import activities, worker, workflows
 
-    registered = {fn.__name__ for fn in worker.PIPELINE_ACTIVITIES + worker.RENDER_ACTIVITIES}
+    registered = {
+        fn.__name__
+        for fn in worker.PIPELINE_ACTIVITIES + worker.RENDER_ACTIVITIES + worker.REPAIR_ACTIVITIES
+    }
     source = inspect.getsource(workflows)
     referenced = {
         name for name, obj in vars(activities).items()

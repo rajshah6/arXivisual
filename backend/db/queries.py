@@ -15,12 +15,13 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 from sqlalchemy import delete, distinct, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from models.paper import ArxivPaperMeta
 
-from .models import Feedback, Paper, ProcessingJob, Section, Visualization
+from .models import Feedback, JobOwner, Paper, ProcessingJob, Section, User, Visualization
 
 # === Processing Jobs ===
 
@@ -43,8 +44,10 @@ JOB_DUPLICATE_ERROR = "Duplicate submission; another run was already in flight."
 # Rows that provably never spent anything (see count_jobs_created_since).
 _NEVER_RAN_ERRORS = (JOB_NOT_STARTED_ERROR, JOB_DUPLICATE_ERROR)
 
-async def create_job(db: AsyncSession, arxiv_id: str) -> str:
-    """Create a new processing job and return the job_id."""
+async def create_job(db: AsyncSession, arxiv_id: str, user_id: str | None = None) -> str:
+    """Create a new processing job and return the job_id. ``user_id`` records
+    the signed-in account that started it, in the same commit as the job: an
+    owner row written afterwards could be lost, and the paper would be free."""
     job_id = f"job_{uuid.uuid4().hex[:12]}"
     job = ProcessingJob(
         id=job_id,
@@ -56,6 +59,12 @@ async def create_job(db: AsyncSession, arxiv_id: str) -> str:
         created_at=_utcnow_naive(),
     )
     db.add(job)
+    if user_id is not None:
+        # The job INSERT must reach the database first (job_owners.job_id is
+        # a foreign key, and the two models share no ORM relationship that
+        # would order them).
+        await db.flush()
+        db.add(JobOwner(job_id=job_id, user_id=user_id))
     await db.commit()
     return job_id
 
@@ -108,16 +117,166 @@ async def count_jobs_created_since(db: AsyncSession, since: datetime) -> int:
     result = await db.execute(
         select(func.count()).select_from(ProcessingJob).where(
             ProcessingJob.created_at >= since,
-            # NULL-safe "not (failed AND error in markers)": error is NULL on
-            # most rows, and NULL NOT IN (...) is NULL, not true.
-            or_(
-                ProcessingJob.status != "failed",
-                ProcessingJob.error.is_(None),
-                ProcessingJob.error.not_in(_NEVER_RAN_ERRORS),
-            ),
+            _counts_toward_limits(),
         )
     )
     return int(result.scalar_one())
+
+
+def _counts_toward_limits():
+    """Every job row except the ones that provably never ran. NULL-safe
+    "not (failed AND error in markers)": error is NULL on most rows, and
+    NULL NOT IN (...) is NULL, not true."""
+    return or_(
+        ProcessingJob.status != "failed",
+        ProcessingJob.error.is_(None),
+        ProcessingJob.error.not_in(_NEVER_RAN_ERRORS),
+    )
+
+
+# === Accounts (sign-in) and the per-account quota ===
+
+async def get_user(db: AsyncSession, user_id: str) -> User | None:
+    result = await db.execute(select(User).where(User.id == user_id))
+    return result.scalar_one_or_none()
+
+
+async def get_users_by_email(db: AsyncSession, email: str) -> list[User]:
+    """Accounts with this address (case-insensitive). A list: the key is
+    (provider, subject), so one address can sit on more than one account."""
+    result = await db.execute(
+        select(User).where(User.email == email.strip().lower()).order_by(User.created_at)
+    )
+    return list(result.scalars().all())
+
+
+async def list_users_with_access_changes(db: AsyncSession) -> list[User]:
+    """Accounts whose access differs from the default: unlimited, a custom
+    daily limit, or disabled."""
+    result = await db.execute(
+        select(User)
+        .where(or_(User.unlimited.is_(True), User.disabled.is_(True), User.daily_limit.is_not(None)))
+        .order_by(User.email)
+    )
+    return list(result.scalars().all())
+
+
+async def upsert_user(db: AsyncSession, provider: str, subject: str, email: str) -> User:
+    """The account for a verified sign-in, created on first sight. Matched on
+    (provider, subject) only; the stored email just follows the provider."""
+    email = email.strip().lower()
+    now = _utcnow_naive()
+
+    async def _find() -> User | None:
+        result = await db.execute(
+            select(User).where(User.provider == provider, User.subject == subject)
+        )
+        return result.scalar_one_or_none()
+
+    user = await _find()
+    if user is None:
+        user = User(
+            id=f"usr_{uuid.uuid4().hex[:16]}", provider=provider, subject=subject,
+            email=email, created_at=now, last_login_at=now,
+        )
+        db.add(user)
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Two first sign-ins raced (two tabs): the other one created it.
+            await db.rollback()
+            user = await _find()
+            if user is None:
+                raise
+        else:
+            return user
+    user.email = email
+    user.last_login_at = now
+    await db.commit()
+    return user
+
+
+async def user_job_times_since(db: AsyncSession, user_id: str, since: datetime) -> list[datetime]:
+    """Creation times (naive UTC, oldest first) of the jobs this account
+    started at/after ``since`` — the input to the per-account quota. Same
+    counting rule as the global ceilings: failed runs count (they spent
+    money), rows that never ran do not (a Temporal outage or a lost
+    duplicate race must not cost someone one of three daily papers)."""
+    result = await db.execute(
+        select(ProcessingJob.created_at)
+        .join(JobOwner, JobOwner.job_id == ProcessingJob.id)
+        .where(
+            JobOwner.user_id == user_id,
+            ProcessingJob.created_at >= since,
+            _counts_toward_limits(),
+        )
+        .order_by(ProcessingJob.created_at)
+    )
+    return list(result.scalars().all())
+
+
+async def create_job_within_quota(
+    db: AsyncSession, arxiv_id: str, user_id: str, limit: int, since: datetime
+) -> str | None:
+    """Create a job for ``user_id`` unless the account already has ``limit``
+    counted jobs since ``since``. Returns the job id, or None when it is over.
+
+    The global ceilings are fuses and may overshoot by in-flight concurrency.
+    This one is a ledger: it is the per-person limit, and one account firing
+    ten parallel submissions would otherwise all pass a count taken before
+    any of them inserted. The account row is locked (SELECT ... FOR UPDATE;
+    a no-op on SQLite) so the recount and the insert are serialized per
+    account, and the lock is held for two statements, never across a network
+    call.
+    """
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+    if len(await user_job_times_since(db, user_id, since)) >= limit:
+        # Nothing was written; commit just ends the transaction and releases
+        # the row lock (a rollback would also expire every loaded object).
+        await db.commit()
+        return None
+    return await create_job(db, arxiv_id, user_id=user_id)
+
+
+async def delete_user(db: AsyncSession, user_id: str) -> bool:
+    """Remove an account and the record of which jobs it started. The jobs
+    and papers themselves stay: they hold nothing about the person. Signing
+    in again later creates a fresh account."""
+    user = await get_user(db, user_id)
+    if user is None:
+        return False
+    await db.execute(delete(JobOwner).where(JobOwner.user_id == user_id))
+    await db.delete(user)
+    await db.commit()
+    return True
+
+
+async def set_user_access(
+    db: AsyncSession,
+    user_id: str,
+    *,
+    unlimited: bool | None = None,
+    daily_limit: int | None = None,
+    clear_daily_limit: bool = False,
+    disabled: bool | None = None,
+) -> User | None:
+    """Change one account's access; arguments left at their defaults are not
+    touched. ``clear_daily_limit`` returns the account to the default limit."""
+    user = await get_user(db, user_id)
+    if user is None:
+        return None
+    if unlimited is not None:
+        user.unlimited = unlimited
+    if clear_daily_limit:
+        user.daily_limit = None
+    elif daily_limit is not None:
+        if daily_limit < 1:
+            raise ValueError("daily_limit must be at least 1 (use disabled to block an account)")
+        user.daily_limit = daily_limit
+    if disabled is not None:
+        user.disabled = disabled
+    await db.commit()
+    return user
 
 
 # Longer than the worst honest paper: ingest 15 min + generation 40 min +

@@ -75,6 +75,42 @@ class ProcessRequest(BaseModel):
     )
 
 
+class GoogleSignInRequest(BaseModel):
+    """Request body for POST /api/auth/google."""
+    credential: str = Field(
+        ..., min_length=1, max_length=8192,
+        description="The ID token the Sign in with Google button hands the page",
+    )
+
+
+class AccountResponse(BaseModel):
+    """The signed-in account and where it stands against its daily quota."""
+    email: str
+    unlimited: bool = Field(..., description="True when no per-account limit applies")
+    daily_limit: int | None = Field(None, description="New papers per rolling 24 h; null = no limit")
+    used: int = Field(..., description="New papers started in the last 24 h")
+    remaining: int | None = Field(None, description="Papers left right now; null = no limit")
+    next_available_in: int | None = Field(
+        None, description="Seconds until a slot frees; set only when remaining is 0",
+    )
+
+
+class SessionResponse(BaseModel):
+    """Response for POST /api/auth/google."""
+    token: str = Field(..., description="Send as 'Authorization: Bearer <token>' on POST /api/process")
+    expires_at: datetime
+    account: AccountResponse
+
+
+class AuthConfigResponse(BaseModel):
+    """Response for GET /api/auth/config: what the page needs to offer sign-in."""
+    google_client_id: str | None = Field(None, description="Null while sign-in is not configured")
+    sign_in_required: bool = Field(..., description="True when starting a new paper needs a session")
+    daily_limit: int | None = Field(
+        None, description="Default new papers per account per rolling 24 h; null = no limit",
+    )
+
+
 class RenderRequest(BaseModel):
     """Request body for POST /api/render (test endpoint)."""
     code: str = Field(

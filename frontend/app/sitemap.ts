@@ -15,5 +15,11 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "daily",
       priority: 0.8,
     },
+    {
+      url: "https://arxivisual.org/privacy",
+      lastModified: new Date("2026-12-14"),
+      changeFrequency: "yearly",
+      priority: 0.2,
+    },
   ];
 }

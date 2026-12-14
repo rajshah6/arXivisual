@@ -28,6 +28,18 @@ Environment (all optional, `.env.local` is git-ignored):
 `NEXT_PUBLIC_*` values are inlined into the bundles by `next build`; changing
 one means rebuilding.
 
+Sign-in has no variable here. [lib/auth.ts](lib/auth.ts) asks the API
+(`GET /api/auth/config`) whether it is on, whether starting a paper requires
+it, and for the Google client ID, then keeps the session token the API issues
+in `localStorage` and sends it as `Authorization: Bearer` when starting a paper.
+[components/GoogleSignIn.tsx](components/GoogleSignIn.tsx) renders Google's
+button; [components/SignInGate.tsx](components/SignInGate.tsx) is the start
+screen's sign-in prompt and account line. To try it locally, run the backend
+with `GOOGLE_CLIENT_ID`, `AUTH_SESSION_SECRET` and `REQUIRE_SIGN_IN=1`
+(`backend/.env.example`); `http://localhost:3000` must be an authorized origin
+on the Google client. Appending `?signin=1` to a paper URL shows the prompt
+even when the API does not require sign-in.
+
 Analytics wiring: [instrumentation-client.ts](instrumentation-client.ts)
 (PostHog cookieless init + Clarity init, only with the variables above),
 [lib/analytics.ts](lib/analytics.ts) (`track()`, a no-op until PostHog is
@@ -65,6 +77,10 @@ runtime) that ships only the traced standalone server, `.next/static` and
   server component that resolves per-paper `<title>`/OpenGraph metadata from
   the API ([lib/paper-metadata.ts](lib/paper-metadata.ts), fail-safe, cached
   10 min) and renders the client reader in `PaperPage.tsx`.
+- `/privacy` — what the site keeps about a visitor. Every sentence is a
+  statement about the code (sign-in storage, logs, analytics); the analytics
+  paragraphs follow the same build variables as the tools. Change the page
+  when one of those changes.
 - `/healthz` — liveness/readiness for Container Apps; reports the image's
   commit so a deploy can wait for the new revision.
 

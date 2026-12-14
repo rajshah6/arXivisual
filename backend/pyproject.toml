@@ -18,6 +18,8 @@ dependencies = [
     "aiosqlite>=0.19.0",  # For local SQLite development
     "asyncpg>=0.29.0",     # For PostgreSQL (Neon, Supabase, Railway, etc.)
     "greenlet>=3.0.0",
+    # Sign-in (api/auth.py): verify Google ID tokens (RS256), sign sessions
+    "pyjwt[crypto]>=2.9.0",
     # Ingestion (Team 1)
     "arxiv>=2.0.0",
     "pymupdf4llm>=0.0.5",

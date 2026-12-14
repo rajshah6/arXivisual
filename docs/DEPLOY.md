@@ -63,6 +63,10 @@ Set these on the Container App (secrets referenced via `secretref:`; the rest as
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | **secrets** — enable LLM tracing when both are present |
 | `TURNSTILE_SECRET_KEY` | **secret** — server-side human verification on `POST /api/process`; fails closed when set |
 | `DAILY_NEW_PAPER_CAP`, `RATE_LIMIT_PROCESS_GLOBAL`, `RATE_LIMIT_PROCESS_PER_IP_DAILY`, `IP_HASH_SECRET` | admission control knobs (see `backend/CLAUDE.md`) |
+| `GOOGLE_CLIENT_ID` | Google OAuth client ID (public) for sign-in; the frontend reads it from `GET /api/auth/config`, so it is set here only. Terraform: `google_client_id`, `auth_session_secret`, `require_sign_in` — see [Sign-in rollout order](#sign-in-rollout-order-matters) |
+| `AUTH_SESSION_SECRET` | **secret**, at least 32 characters — signs session tokens; rotating it signs everyone out |
+| `REQUIRE_SIGN_IN` | `1` = starting a new paper needs a signed-in account (set only after the two above; otherwise every start is refused) |
+| `RATE_LIMIT_PROCESS_PER_USER_DAILY` | new papers per account per rolling 24 h (default 3) |
 | `LANGFUSE_HOST` | Langfuse region host (e.g. `https://us.cloud.langfuse.com`) |
 | `LANGFUSE_TRACING_ENVIRONMENT` | `production` — keeps prod traces separate from dev |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | **secret** (Terraform writes it from `azurerm_application_insights.main`, [infra/insights.tf](../infra/insights.tf)) — turns on Azure Application Insights for the API and worker via the Azure Monitor OpenTelemetry distro (requests, outbound HTTP dependencies, exceptions, logs). Unset = off. Langfuse keeps its own tracer provider, so its LLM traces never reach App Insights and are never sampled by it ([backend/telemetry.py](../backend/telemetry.py)) |
@@ -185,7 +189,7 @@ docker run --rm -p 3000:3000 arxivisual-web:local
 
 Two client-side tools, each compiled in only when its repository variable (table above) is set. Local dev and CI run without either: no init code runs, no `/ingest` rewrite exists, and no request ever leaves for `*.posthog.com` or `clarity.ms`.
 
-**PostHog — product analytics, cookies only with consent.** [frontend/instrumentation-client.ts](../frontend/instrumentation-client.ts) initialises `posthog-js` with `cookieless_mode: "on_reject"`, `opt_out_capturing_by_default: true` and `person_profiles: "never"`. A visitor who accepts the notice ([frontend/components/ConsentBar.tsx](../frontend/components/ConsentBar.tsx)) gets a first-party cookie and is recognised across days; everyone else is still counted, through a hash computed on PostHog's servers that changes daily. Session replay is off in code. Vercel's production build has no `NEXT_PUBLIC_POSTHOG_KEY`, so [frontend/next.config.ts](../frontend/next.config.ts) falls back to the public project token when `VERCEL_ENV=production`. Autocapture is off. Collected: pageviews and pageleaves (one per App Router navigation, via the dated `defaults`), web vitals, and four product events fired from client components through [frontend/lib/analytics.ts](../frontend/lib/analytics.ts):
+**PostHog — product analytics, cookies only with consent.** [frontend/instrumentation-client.ts](../frontend/instrumentation-client.ts) initialises `posthog-js` with `cookieless_mode: "on_reject"`, `opt_out_capturing_by_default: true` and `person_profiles: "never"`. A visitor who accepts the notice ([frontend/components/ConsentBar.tsx](../frontend/components/ConsentBar.tsx)) gets a first-party cookie and is recognised across days; everyone else is still counted, through a hash computed on PostHog's servers that changes daily. Session replay is off in code. Vercel's production build has no `NEXT_PUBLIC_POSTHOG_KEY`, so [frontend/next.config.ts](../frontend/next.config.ts) falls back to the public project token when `VERCEL_ENV=production`. Autocapture is off. Collected: pageviews and pageleaves (one per App Router navigation, via the dated `defaults`), web vitals, and the product events below, fired from client components through [frontend/lib/analytics.ts](../frontend/lib/analytics.ts):
 
 | Event | Fired when | Properties |
 |-------|------------|------------|
@@ -193,8 +197,11 @@ Two client-side tools, each compiled in only when its repository variable (table
 | `paper_ready` | the status poll reaches `completed` | `arxiv_id`, `videos` (sections with a playable video) |
 | `paper_failed` | the poll reaches `failed` (or `completed` with no paper) | `arxiv_id`, `reason`, `partial` (text survived, only videos failed) |
 | `paper_open` | a gallery card is clicked on `/explore` | `arxiv_id`, `position` |
+| `sign_in_prompt` | the start screen asks for sign-in (required, or the API answered 401) | `arxiv_id` |
+| `sign_in` | a Google sign-in was accepted by the API | `arxiv_id` |
+| `sign_in_failed` | the API refused the Google credential or the account | `arxiv_id`, `reason` |
 
-The backend emits server-side counterparts (`paper_accepted`, `paper_completed`, `paper_failed_server`). Browser traffic goes to `/ingest/*` on our own origin; [frontend/next.config.ts](../frontend/next.config.ts) rewrites it to PostHog's US ingest/assets hosts, or the EU ones when `NEXT_PUBLIC_POSTHOG_HOST` contains `eu.` (`skipTrailingSlashRedirect` is on because the SDK posts to `/ingest/e/`). Two project toggles must be ON in the PostHog UI, otherwise cookieless events are dropped at ingestion / vitals never arrive: **Settings → Web analytics → Cookieless server hash mode** and **Settings → Autocapture → Web vitals**. Dashboards live in that PostHog project (`NEXT_PUBLIC_POSTHOG_HOST`): Web analytics for traffic, Product analytics for the events above.
+`sign_in_prompt` → `sign_in` → `paper_start` is the funnel through the sign-in wall; none of the sign-in events carries an email or account id, and the signed-in address on the page is masked from Clarity replays (`data-clarity-mask`). The backend emits server-side counterparts (`paper_accepted` — with `signed_in` — `paper_completed`, `paper_failed_server`). Browser traffic goes to `/ingest/*` on our own origin; [frontend/next.config.ts](../frontend/next.config.ts) rewrites it to PostHog's US ingest/assets hosts, or the EU ones when `NEXT_PUBLIC_POSTHOG_HOST` contains `eu.` (`skipTrailingSlashRedirect` is on because the SDK posts to `/ingest/e/`). Two project toggles must be ON in the PostHog UI, otherwise cookieless events are dropped at ingestion / vitals never arrive: **Settings → Web analytics → Cookieless server hash mode** and **Settings → Autocapture → Web vitals**. Dashboards live in that PostHog project (`NEXT_PUBLIC_POSTHOG_HOST`): Web analytics for traffic, Product analytics for the events above.
 
 **Microsoft Clarity — session replays and heatmaps, with consent.** Initialised from the same file via `@microsoft/clarity`. Clarity *does* set cookies (first-party `_clck`, `_clsk`), but only after consent: [frontend/components/ConsentBar.tsx](../frontend/components/ConsentBar.tsx) is the notice — a small bar at the bottom of every page until the visitor picks Accept or Decline, remembered in `localStorage`, never blocking the page. Accept calls Clarity's `consentV2` with `analytics_Storage: "granted"` and `ad_Storage: "denied"` (ads are never granted); Decline sends both denied, so Clarity keeps running cookieless (one id per page view, no cross-page replays); a remembered answer is replayed on every load before Clarity could set anything. Clarity's Consent Mode is on by default for EEA/UK/CH visitors only — enable it for the whole project in the Clarity project settings so every visitor is cookieless until they accept. Dashboard: https://clarity.microsoft.com → the project.
 
@@ -211,3 +218,45 @@ Checking a deployed build: with the key set, `curl -sI https://arxivisual.org/in
 2. Confirm the deployed bundle contains the widget (search for "Verifying you're human").
 3. Only then set `turnstile_secret_key` (Terraform) / the `turnstile-secret-key` Container App secret.
    Doing this first turns every Start click into a 403 for humans.
+
+## Sign-in rollout order (matters)
+
+Starting a new paper can require a Google sign-in, with a per-account daily quota (`backend/api/auth.py`). It goes
+live in four steps, each inert until the next. The frontend has **no** build variable for it: it asks the API
+(`GET /api/auth/config`), so everything is switched from Terraform.
+
+1. **Deploy the API** (`deploy-backend.yml`). With no `GOOGLE_CLIENT_ID` it behaves exactly as before and creates
+   the `users` and `job_owners` tables at startup.
+2. **Create the Google client and wire it in.** The client exists (its ID, which is public, is in
+   `infra/terraform.tfvars.example`); the console steps are here for a rebuild or a second environment.
+   Google Cloud Console → APIs & Services → OAuth consent screen:
+   authorized domain `arxivisual.org` (the bare domain, no `www.`), privacy policy link
+   `https://www.arxivisual.org/privacy` (required to publish), audience External, then **Publish app** (in
+   "Testing" only listed test users can sign in; add no logo, it triggers a review). Clients → Create client → Web application, with these Authorized JavaScript origins and no
+   redirect URIs: `https://arxivisual.org`, `https://www.arxivisual.org`, the web app's `azurecontainerapps.io`
+   URL, `http://localhost:3000`, `http://localhost`. Put the client ID in `google_client_id` and a fresh
+   `auth_session_secret` (`python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`) in `terraform.tfvars`,
+   leave `require_sign_in = false`, plan and apply. Expect on `arxivisual-api`: `+ secret auth-session-secret`,
+   `+ GOOGLE_CLIENT_ID`, `+ AUTH_SESSION_SECRET`, and `+ RATE_LIMIT_PROCESS_PER_IP=5` /
+   `+ RATE_LIMIT_PROCESS_PER_IP_DAILY=3` (the code defaults, now explicit). Sign-in exists; nothing requires it.
+3. **Deploy the frontend** (`deploy-frontend.yml`) and try it on production before anyone has to use it: open an
+   un-animated paper with `?signin=1` (e.g. `/abs/<id>?signin=1`). The Google button appears; sign in, check
+   "Signed in as …, 3 of 3 new papers left today", start the paper. Without the parameter the page is unchanged.
+4. **Require it.** Set `require_sign_in = true`, plan and apply. Expect: `+ REQUIRE_SIGN_IN=1`,
+   `DAILY_NEW_PAPER_CAP 100 -> 250`, `RATE_LIMIT_PROCESS_GLOBAL 6 -> 30`, `RATE_LIMIT_PROCESS_PER_IP 5 -> 10`,
+   `RATE_LIMIT_PROCESS_PER_IP_DAILY 3 -> 20` (`local.admission` in `infra/container_apps.tf`: the ceilings loosen
+   only together with the per-account limit) and `+ arxivisual-daily-cap-reached` (alert). Doing this before step 3
+   turns every Start click into a 401 nobody can get past.
+
+Rolling back is step 4 in reverse: `require_sign_in = false` restores anonymous starts and the old ceilings in one
+apply. Keep all three variables in `terraform.tfvars` from then on — an apply without them plans exactly that
+rollback.
+
+Giving an account more than the default 3 a day (the person signs in once first), from `backend/` with the
+production `DATABASE_URL` exported:
+
+```bash
+uv run python -m tools.account_access grant someone@university.edu --unlimited   # or --limit 20
+uv run python -m tools.account_access list                                       # who has non-default access
+uv run python -m tools.account_access delete someone@university.edu              # a deletion request (see /privacy)
+```

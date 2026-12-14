@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { SiteFeedback } from "@/components/SiteFeedback";
 
 export function SiteFooter() {
@@ -9,7 +10,10 @@ export function SiteFooter() {
           <a href="https://www.manim.community" target="_blank" rel="noreferrer" className="link">
             Manim
           </a>
-          .
+          .{" "}
+          <Link href="/privacy" prefetch={false} className="link">
+            Privacy
+          </Link>
         </p>
         <SiteFeedback />
       </div>

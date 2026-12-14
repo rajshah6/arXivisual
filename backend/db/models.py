@@ -6,11 +6,24 @@ Models:
 - Section: Paper sections/chapters
 - Visualization: Manim visualizations for sections
 - ProcessingJob: Background processing job status
+- User: a signed-in account (who may start new papers, and how many a day)
+- JobOwner: which account started which job
 """
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -110,3 +123,42 @@ class ProcessingJob(Base):
 
     # Relationships
     paper = relationship("Paper", back_populates="jobs")
+
+
+class User(Base):
+    """A signed-in account. The per-person quota on new papers hangs on this
+    row (api/auth.py signs people in; api/throttle.py reads the limits)."""
+    __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("provider", "subject", name="uq_users_provider_subject"),)
+
+    id = Column(String, primary_key=True)  # usr_<hex>
+    provider = Column(String, nullable=False)  # "google"
+    # The provider's stable account id (Google's `sub`). Identity is
+    # (provider, subject), never the email: addresses get renamed and aliased.
+    subject = Column(String, nullable=False)
+    # Lowercased, provider-verified. Kept so access can be granted by hand
+    # (tools/account_access.py); never logged and never sent to analytics.
+    email = Column(String, nullable=False, index=True)
+    # New papers per rolling 24 h. NULL = the default
+    # (RATE_LIMIT_PROCESS_PER_USER_DAILY); ignored when `unlimited`.
+    daily_limit = Column(Integer, nullable=True)
+    unlimited = Column(Boolean, nullable=False, default=False)
+    disabled = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class JobOwner(Base):
+    """Which account started a job: the durable input to the per-account quota.
+
+    Its own table rather than a ``processing_jobs.user_id`` column. A column
+    would work too (``db/connection.py`` adds them: ``_ADDED_COLUMNS``), but
+    this keeps the account out of the jobs table altogether: the worker never
+    loads it, recording owners needs no ALTER on the table every status poll
+    reads, and removing a person's records (``queries.delete_user``) is
+    deleting rows here — job and paper rows hold nothing about who asked.
+    """
+    __tablename__ = "job_owners"
+
+    job_id = Column(String, ForeignKey("processing_jobs.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)

@@ -157,6 +157,21 @@ reviewed decision.
 with `posthog_host` (default US cloud) beside it. It is set in production, so
 leaving it empty still plans the removal of both env vars — read the plan.
 
+Sign-in for starting new papers has three variables: `google_client_id`
+(public), `auth_session_secret` (sensitive, at least 32 characters; changing it
+signs everyone out) and the switch `require_sign_in`. The first two must be
+set together, and the switch needs both (validation blocks). `require_sign_in`
+does two things in one apply: it sets `REQUIRE_SIGN_IN=1`, and it moves the
+four admission ceilings from their anonymous values to their circuit-breaker
+values (`local.admission` at the bottom of `container_apps.tf`:
+`DAILY_NEW_PAPER_CAP` 100 → 250, `RATE_LIMIT_PROCESS_GLOBAL` 6 → 30/hour,
+per-IP 5 → 10/hour and 3 → 20/day). They are tied on purpose — the loose
+numbers are only safe while the per-account limit is enforced. All three
+default to off, so unlike Turnstile an apply without them does not fail: it
+plans a rollback to anonymous starts and the old ceilings. Keep them in
+`terraform.tfvars` once live. Rollout order:
+[docs/DEPLOY.md](../docs/DEPLOY.md#sign-in-rollout-order-matters).
+
 `database_url` must use asyncpg's `?ssl=require`. libpq's `?sslmode=require`
 crashes the API and worker at startup (only the worker's KEDA scaler secret,
 built in `container_apps.tf`, uses `sslmode`).
@@ -273,6 +288,7 @@ data before 2026-09-18.
 | `arxivisual-temporal-fallback` | log, `ContainerAppConsoleLogs_CL` | more than `alert_temporal_fallback_count` (0) "Temporal unavailable" lines in 15 min: the API ran a paper on the legacy in-process path |
 | `arxivisual-api-5xx` | log, `AppRequests` | estimated 5xx responses in 15 min > `alert_api_5xx_count` (5). `sum(ItemCount)` undoes the 20% trace sampling, so the value moves in steps of 5; the normal rate is zero |
 | `arxivisual-worker-errors` | log, `ContainerAppConsoleLogs_CL` | more than `alert_worker_error_count` (30) `Traceback` / `Pipeline failed` lines from the worker in 15 min. Tracebacks are routine there (p50 4, p99 20, max 24 per window), so this only trips on something systemic |
+| `arxivisual-daily-cap-reached` | log, `ContainerAppConsoleLogs_CL` | only with `require_sign_in`: more than `alert_daily_cap_rejections` (0) "Daily new-paper cap reached" lines in 15 min. With accounts the cap (250) is a circuit breaker, so a trip means demand more than doubled or accounts are being farmed. Not created while the cap is the anonymous daily quota, which is reached by design |
 
 Cost: log alerts are billed by evaluation frequency (15 minutes is ~0.50
 USD/month per rule, so ~1.50); metric alerts per monitored time series (eight

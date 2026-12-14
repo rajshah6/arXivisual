@@ -25,9 +25,13 @@ from ingestion.text_normalize import normalize_display_text, tex_to_text
 from jobs import process_paper_job
 from rendering import extract_scene_name, get_video_path, get_video_url, process_visualization
 
+from . import auth
 from .schemas import (
+    AccountResponse,
+    AuthConfigResponse,
     FeedbackRequest,
     FeedbackResponse,
+    GoogleSignInRequest,
     HealthResponse,
     JobStatus,
     PaperListResponse,
@@ -39,12 +43,14 @@ from .schemas import (
     RenderResponse,
     SectionResponse,
     SectionVideo,
+    SessionResponse,
     StatusResponse,
     StepInfo,
     VisualizationResponse,
     VisualizationStatus,
 )
 from .throttle import (
+    USER_QUOTA_WINDOW,
     client_ip,
     daily_cap_verdict,
     enforce,
@@ -55,8 +61,12 @@ from .throttle import (
     ip_fingerprint,
     per_ip_daily_limiter,
     per_ip_limiter,
+    per_user_daily_limit,
     recent_jobs,
     request_context,
+    sign_in_limiter,
+    user_daily_limit,
+    user_quota_verdict,
 )
 from .turnstile import turnstile_cdata, verify_turnstile_detailed
 
@@ -100,10 +110,14 @@ def _authorize_render(secret: str | None) -> None:
 
 
 async def _refuse_unstarted_job(
-    db: AsyncSession, job_id: str, arxiv_id: str, ip: str, exc: Exception
+    db: AsyncSession, job_id: str, arxiv_id: str, ip: str, exc: Exception,
+    *, ip_charged: bool = True,
 ) -> HTTPException:
     """Fail closed after the Temporal start failed: retire the job row, give
     back what admission charged, and return the 503 for the caller to raise.
+    ``ip_charged=False`` when admission never recorded per-IP slots for this
+    request (an unlimited account): releasing would hand back a slot some
+    other request from the same address paid for.
 
     This used to fail OPEN — run the paper on the in-process BackgroundTasks
     path. That runs the whole pipeline (LLM calls, up to 3 Manim renders, since
@@ -151,9 +165,11 @@ async def _refuse_unstarted_job(
     # Never keep a client that just failed: the next request connects afresh.
     reset_temporal_client()
     # Give back the per-IP slots enforce_all charged this request. The durable
-    # daily cap and global window skip the row via JOB_NOT_STARTED_ERROR.
-    per_ip_limiter.release(ip)
-    per_ip_daily_limiter.release(ip)
+    # daily cap, global window and per-account quota skip the row via
+    # JOB_NOT_STARTED_ERROR.
+    if ip_charged:
+        per_ip_limiter.release(ip)
+        per_ip_daily_limiter.release(ip)
     return HTTPException(
         status_code=503,
         detail="Processing is temporarily unavailable. Please try again in a minute.",
@@ -161,7 +177,113 @@ async def _refuse_unstarted_job(
     )
 
 
+def _wait_phrase(seconds: int) -> str:
+    """'about 5 hours' / 'about 20 minutes' — the browser cannot read our
+    Retry-After header (cross-origin, not CORS-exposed), so the sentence has
+    to carry the wait."""
+    if seconds >= 5400:
+        return f"about {round(seconds / 3600)} hours"
+    if seconds >= 3600:
+        return "about an hour"
+    minutes = max(1, round(seconds / 60))
+    return f"about {minutes} minute{'s' if minutes != 1 else ''}"
+
+
+def _user_quota_exceeded(limit: int, retry_after: int) -> HTTPException:
+    papers = "new paper" if limit == 1 else "new papers"
+    return HTTPException(
+        status_code=429,
+        detail=(
+            f"You've started {limit} {papers} in the last 24 hours, which is the limit per "
+            f"account. Your next one opens up in {_wait_phrase(retry_after)}."
+        ),
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+async def _account_response(db: AsyncSession, user) -> AccountResponse:
+    limit = user_daily_limit(user)
+    now = _utcnow_naive()
+    started = await queries.user_job_times_since(db, user.id, now - USER_QUOTA_WINDOW)
+    over, retry_after = user_quota_verdict(limit, started, now)
+    return AccountResponse(
+        email=user.email,
+        unlimited=limit is None,
+        daily_limit=limit,
+        used=len(started),
+        remaining=None if limit is None else max(0, limit - len(started)),
+        next_available_in=retry_after if over else None,
+    )
+
+
 # === Endpoints ===
+
+@router.get("/auth/config", response_model=AuthConfigResponse)
+async def auth_config():
+    """What the page needs to offer sign-in. The client ID is served from here
+    (it is public) so the API's env is its one home: flipping REQUIRE_SIGN_IN
+    or rotating the client needs no frontend rebuild."""
+    configured = auth.sign_in_configured()
+    return AuthConfigResponse(
+        google_client_id=auth.google_client_id() if configured else None,
+        sign_in_required=auth.sign_in_required(),
+        # So the sign-in prompt can say how many, without a copy in the frontend.
+        daily_limit=per_user_daily_limit() or None,
+    )
+
+
+@router.post("/auth/google", response_model=SessionResponse)
+async def sign_in_with_google(
+    request: GoogleSignInRequest,
+    http_request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Exchange a Google ID token for a session token (see api/auth.py)."""
+    if not auth.sign_in_configured():
+        raise HTTPException(status_code=404, detail="Not found")
+    ip = client_ip(http_request)
+    fingerprint = ip_fingerprint(ip)
+    enforce(sign_in_limiter, ip, "Too many sign-in attempts from this address. Try again later.",
+            client_tag=fingerprint)
+    try:
+        identity = await auth.verify_google_credential(request.credential)
+    except auth.SignInUnavailable as exc:
+        logger.error("Sign-in unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Sign-in is temporarily unavailable. Please try again in a minute.",
+            headers={"Retry-After": "60"},
+        ) from exc
+    except auth.InvalidCredential as exc:
+        logger.info("Google sign-in rejected: %s (client %s)", exc, fingerprint)
+        raise HTTPException(
+            status_code=401, detail="Google sign-in could not be verified. Please try again.",
+        ) from exc
+
+    user = await queries.upsert_user(db, auth.PROVIDER_GOOGLE, identity.subject, identity.email)
+    if user.disabled:
+        logger.info("Sign-in refused for disabled account %s (client %s)", user.id, fingerprint)
+        raise HTTPException(status_code=403, detail="This account can't start new papers.")
+    token, expires_at = auth.issue_session_token(user.id)
+    logger.info("Signed in account %s (client %s)", user.id, fingerprint)
+    return SessionResponse(
+        token=token, expires_at=expires_at, account=await _account_response(db, user),
+    )
+
+
+@router.get("/me", response_model=AccountResponse)
+async def get_account(http_request: Request, db: AsyncSession = Depends(get_db)):
+    """The signed-in account and its remaining quota. 401 = no live session
+    (never signed in, expired, or signed with a rotated secret): sign in again."""
+    user = await auth.session_user(http_request, db)
+    if user is None:
+        raise HTTPException(
+            status_code=401, detail="Not signed in.", headers={"WWW-Authenticate": "Bearer"},
+        )
+    if user.disabled:
+        raise HTTPException(status_code=403, detail="This account can't start new papers.")
+    return await _account_response(db, user)
+
 
 @router.post("/process", response_model=ProcessResponse)
 async def start_processing(
@@ -212,9 +334,11 @@ async def start_processing(
     # below assumes the previous one is being gamed:
     #   1. durable daily cap (Postgres-backed: the hard spend ceiling) — checked
     #      first so a capped day doesn't burn a human's single-use Turnstile token
-    #   2. proof-of-humanity (server-verified; direct API scripts never pass)
-    #   3. per-IP hourly + daily, then global sliding windows (in-memory),
-    #      peeked together and recorded only once every layer passes
+    #   2. the signed-in account and its daily quota (api/auth.py; the
+    #      per-person limit — required once REQUIRE_SIGN_IN is set)
+    #   3. proof-of-humanity (server-verified; direct API scripts never pass)
+    #   4. per-IP hourly + daily sliding windows (in-memory), peeked together
+    #      and recorded only once every layer passes
     ip = client_ip(http_request)
     # Fingerprint first (the log queries extract it), then request forensics.
     fingerprint = ip_fingerprint(ip)
@@ -254,6 +378,39 @@ async def start_processing(
             headers={"Retry-After": str(retry_after)},
         )
 
+    # Who is asking. After the global ceilings (a capped day should say so,
+    # not send someone through sign-in first) and before Turnstile (an account
+    # over its quota keeps its single-use token). Without a session this is
+    # the anonymous path, which REQUIRE_SIGN_IN closes.
+    user = await auth.session_user(http_request, db)
+    if user is None and auth.sign_in_required():
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in to visualize a new paper.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    # Plain values from here on: the ORM row is not touched again.
+    user_id: str | None = None
+    user_limit: int | None = None
+    ip_exempt = False
+    if user is not None:
+        if user.disabled:
+            logger.info("Disabled account %s refused (client %s)", user.id, client_tag)
+            raise HTTPException(status_code=403, detail="This account can't start new papers.")
+        user_id = user.id
+        user_limit = user_daily_limit(user)
+        # An unlimited account is not held to an address's share either —
+        # 3/day per IP would make "unlimited" mean three.
+        ip_exempt = bool(user.unlimited)
+        started = await queries.user_job_times_since(db, user_id, now - USER_QUOTA_WINDOW)
+        over, retry_after = user_quota_verdict(user_limit, started, now)
+        if over:
+            logger.info(
+                "Account quota reached (%d/%d) — rejecting %s for %s (client %s)",
+                len(started), user_limit, arxiv_id, user_id, client_tag,
+            )
+            raise _user_quota_exceeded(user_limit, retry_after)
+
     verdict = await verify_turnstile_detailed(
         request.turnstile_token, ip, expected_cdata=turnstile_cdata(arxiv_id),
     )
@@ -266,17 +423,35 @@ async def start_processing(
     if verdict.token_age_s is not None:
         logger.info("Turnstile ok token_age=%.1fs (client %s)", verdict.token_age_s, client_tag)
 
-    enforce_all(
-        [
-            (per_ip_limiter, ip, "Rate limit reached for starting new papers. Try again later."),
-            (per_ip_daily_limiter, ip,
-             "You've started today's share of new papers from this address. Try again tomorrow."),
-        ],
-        client_tag=client_tag,
-    )
+    if not ip_exempt:
+        enforce_all(
+            [
+                (per_ip_limiter, ip, "Rate limit reached for starting new papers. Try again later."),
+                (per_ip_daily_limiter, ip,
+                 "You've started today's share of new papers from this address. Try again tomorrow."),
+            ],
+            client_tag=client_tag,
+        )
 
-    # Create job in database
-    job_id = await queries.create_job(db, arxiv_id)
+    # Create job in database. For an account with a quota the count is taken
+    # again under a lock, atomically with the insert: the check above ran
+    # before Turnstile, and the account's own parallel submissions may all
+    # have passed it since.
+    if user_id is not None and user_limit is not None:
+        quota_since = now - USER_QUOTA_WINDOW
+        job_id = await queries.create_job_within_quota(db, arxiv_id, user_id, user_limit, quota_since)
+        if job_id is None:
+            per_ip_limiter.release(ip)
+            per_ip_daily_limiter.release(ip)
+            started = await queries.user_job_times_since(db, user_id, quota_since)
+            _, retry_after = user_quota_verdict(user_limit, started, now)
+            logger.info(
+                "Account quota reached at insert (%d/%d) — rejecting %s for %s (client %s)",
+                len(started), user_limit, arxiv_id, user_id, client_tag,
+            )
+            raise _user_quota_exceeded(user_limit, max(1, retry_after))
+    else:
+        job_id = await queries.create_job(db, arxiv_id, user_id=user_id)
     # Remember the job this paper already maps to, if any, BEFORE overwriting
     # it: two submissions that both passed the dedupe check above (a double
     # click, two tabs) each create a row, and the one whose workflow start
@@ -285,7 +460,10 @@ async def start_processing(
     # column existed.
     prior_job_id = recent_jobs.get(arxiv_id)
     recent_jobs.put(arxiv_id, job_id)
-    logger.info("Accepted new paper %s (job %s) from client %s", arxiv_id, job_id, client_tag)
+    logger.info(
+        "Accepted new paper %s (job %s) from client %s account=%s",
+        arxiv_id, job_id, client_tag, user_id or "-",
+    )
 
     # Durable path (USE_TEMPORAL=1): start a Temporal workflow. Execution
     # happens on the worker app and survives restarts/redeploys; the workflow
@@ -340,7 +518,9 @@ async def start_processing(
                     message="This paper is already being processed. Poll /api/status/{job_id} for updates.",
                 )
         except Exception as exc:
-            raise await _refuse_unstarted_job(db, job_id, arxiv_id, ip, exc) from exc
+            raise await _refuse_unstarted_job(
+                db, job_id, arxiv_id, ip, exc, ip_charged=not ip_exempt,
+            ) from exc
 
     if not started_durably:
         # Legacy path, USE_TEMPORAL=0 only: with Temporal on, every outcome
@@ -349,11 +529,16 @@ async def start_processing(
         background_tasks.add_task(process_paper_job, job_id, arxiv_id)
 
     # Product event (no-op without POSTHOG_API_KEY). The pseudonymous
-    # fingerprint is the only client identity this service keeps, so it is
-    # the distinct_id; duplicate submissions returned above never get here.
+    # fingerprint stays the distinct_id — the account's id and email never
+    # leave this service; analytics only learns whether there was a session.
+    # Duplicate submissions returned above never get here.
     analytics.capture(
         "paper_accepted", fingerprint,
-        {"arxiv_id": arxiv_id, "job_id": job_id, "path": "temporal" if started_durably else "legacy"},
+        {
+            "arxiv_id": arxiv_id, "job_id": job_id,
+            "path": "temporal" if started_durably else "legacy",
+            "signed_in": user_id is not None,
+        },
     )
 
     return ProcessResponse(

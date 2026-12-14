@@ -33,6 +33,17 @@ acr_admin_password = "REPLACE_ME"
 turnstile_secret_key = "" # Cloudflare Turnstile secret (dashboard > Turnstile > widget > settings)
 ip_hash_secret       = "" # HMAC key for the IP fingerprints in admission logs
 
+# Sign-in for starting new papers (backend/api/auth.py). Set the first two
+# together; turn the third on only after the frontend with the sign-in button
+# is live (docs/DEPLOY.md, "Sign-in rollout order"). Once on, keep all three
+# here: leaving them out plans the removal of sign-in from the live API.
+# The client ID is the one value in this file that is NOT a secret (it ships
+# to every browser), so the real one is written here: the "arXivisual" Web
+# client, Google Cloud Console > APIs & Services > Clients.
+google_client_id    = "1073800269583-03u43fmjgopievkkdtsu5t0ommfd5kqd.apps.googleusercontent.com"
+auth_session_secret = ""    # python3 -c 'import secrets; print(secrets.token_urlsafe(48))'  (changing it signs everyone out)
+require_sign_in     = false # true = accounts required, and DAILY_NEW_PAPER_CAP 100 -> 250 etc. (local.admission)
+
 posthog_api_key = "" # optional: PostHog project token (phc_...); empty = no product events
 # posthog_host = "https://us.i.posthog.com"   # EU cloud: https://eu.i.posthog.com
 

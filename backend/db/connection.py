@@ -24,14 +24,29 @@ else:
     # Local development fallback
     DATABASE_URL = "sqlite+aiosqlite:///./arxiviz.db"
 
+def _pool_env(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(name, str(default))))
+    except ValueError:
+        logging.getLogger(__name__).warning("Invalid %s; using %d", name, default)
+        return default
+
+
+# Per-process connection ceiling = DB_POOL_SIZE + DB_MAX_OVERFLOW. Every API
+# and worker replica opens its own pool against one Postgres with
+# max_connections = 100 (infra/database.tf), so the worker, which scales out,
+# sets a smaller pool than the defaults below (infra/container_apps.tf).
+DB_POOL_SIZE = max(1, _pool_env("DB_POOL_SIZE", 5))
+DB_MAX_OVERFLOW = _pool_env("DB_MAX_OVERFLOW", 10)
+
 # Create async engine
 engine = create_async_engine(
     DATABASE_URL,
     echo=os.getenv("ENVIRONMENT", "development") == "development",  # Log SQL in dev
     # Additional pool settings for PostgreSQL (ignored for SQLite)
     pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=10,
+    pool_size=DB_POOL_SIZE,
+    max_overflow=DB_MAX_OVERFLOW,
 )
 
 # Session factory

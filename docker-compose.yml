@@ -9,7 +9,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
+      # Loopback only: POST /api/render runs caller-supplied Python outside production.
+      - "127.0.0.1:8000:8000"
     env_file:
       - ./backend/.env
     environment:

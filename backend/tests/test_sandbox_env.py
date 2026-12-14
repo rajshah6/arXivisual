@@ -189,3 +189,56 @@ def test_a_real_child_process_cannot_see_the_secrets(full_env):
     names = set(json.loads(out.stdout))
     assert not names & set(SECRET_ENV)
     assert {"PATH", "HOME", "OPENAI_API_KEY"} <= names
+
+
+class TestChildUserKwargs:
+    """RENDER_SUBPROCESS_USER: run generated code as another user (opt-in)."""
+
+    def _root_with_account(self, monkeypatch, chowned):
+        from types import SimpleNamespace
+
+        from rendering import sandbox_env
+
+        monkeypatch.setattr(sandbox_env.os, "geteuid", lambda: 0)
+        monkeypatch.setattr(sandbox_env.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=65534, pw_gid=65534))
+        monkeypatch.setattr(
+            sandbox_env.os, "chown", lambda path, uid, gid, follow_symlinks=True: chowned.append((str(path), uid))
+        )
+
+    def test_off_when_unset(self, monkeypatch, tmp_path):
+        from rendering.sandbox_env import child_user_kwargs
+
+        monkeypatch.delenv("RENDER_SUBPROCESS_USER", raising=False)
+        env = {}
+        assert child_user_kwargs(env, tmp_path) == {}
+        assert env == {}
+
+    def test_off_when_not_root(self, monkeypatch, tmp_path):
+        from rendering import sandbox_env
+
+        monkeypatch.setenv("RENDER_SUBPROCESS_USER", "nobody")
+        monkeypatch.setattr(sandbox_env.os, "geteuid", lambda: 501)
+        assert sandbox_env.child_user_kwargs({}, tmp_path) == {}
+
+    def test_root_switches_user_and_hands_over_the_tree(self, monkeypatch, tmp_path):
+        from rendering.sandbox_env import child_user_kwargs
+
+        chowned = []
+        self._root_with_account(monkeypatch, chowned)
+        monkeypatch.setenv("RENDER_SUBPROCESS_USER", "nobody")
+        (tmp_path / "scene.py").write_text("x")
+        env = {}
+        kwargs = child_user_kwargs(env, tmp_path, tmp_path / "missing")
+        assert kwargs == {"user": 65534, "group": 65534, "extra_groups": []}
+        assert env["HOME"] == str(tmp_path)
+        assert {p for p, _ in chowned} == {str(tmp_path), str(tmp_path / "scene.py")}
+
+    def test_unknown_user_fails_loudly(self, monkeypatch, tmp_path):
+        import pytest
+
+        from rendering import sandbox_env
+
+        monkeypatch.setenv("RENDER_SUBPROCESS_USER", "no-such-user-xyz")
+        monkeypatch.setattr(sandbox_env.os, "geteuid", lambda: 0)
+        with pytest.raises(KeyError):
+            sandbox_env.child_user_kwargs({}, tmp_path)

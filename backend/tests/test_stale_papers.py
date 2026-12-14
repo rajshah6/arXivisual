@@ -70,6 +70,10 @@ class TestStaleRule:
         # The summarizer already refused abstracts; a short real paper stays a paper.
         assert not queries.is_stale(POST_FIX, 900)
 
+    def test_paper_with_no_stored_text_is_stale_even_after_the_fix(self):
+        # Paper row committed, worker died before the sections: must re-ingest.
+        assert queries.is_stale(POST_FIX, 0)
+
     def test_unknown_ingest_time_falls_back_to_length(self):
         assert queries.is_stale(None, 2500) and not queries.is_stale(None, 8000)
 
@@ -249,3 +253,9 @@ class TestLegacyTruncatedRows:
         assert kept.status == "complete"
         # Idempotent: the API runs this at every startup.
         assert await queries.supersede_legacy_truncated_rows(db) == 0
+
+
+async def test_paper_row_without_sections_is_reingested_not_skipped(db):
+    db.add(Paper(id="2610.00001", title="T", authors=["A"], abstract="abs", created_at=POST_FIX, updated_at=POST_FIX))
+    await db.commit()
+    assert await queries.paper_is_stale(db, "2610.00001")

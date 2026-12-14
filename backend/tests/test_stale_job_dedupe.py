@@ -52,6 +52,13 @@ async def test_zombie_job_is_not_treated_as_active(db):
     assert found is None
 
 
+async def test_slow_live_job_inside_reaper_window_is_still_active(db):
+    # An honest run can take ~2.5 h; dedupe used a 2 h cutoff and missed it.
+    await _add_job(db, "job_slow", "1706.03762", "processing", age_hours=2.5)
+    found = await queries.get_active_job_for_paper(db, "1706.03762")
+    assert found is not None and found.id == "job_slow"
+
+
 async def test_completed_jobs_are_never_active(db):
     await _add_job(db, "job_done", "1706.03762", "completed", age_hours=0.1)
     assert await queries.get_active_job_for_paper(db, "1706.03762") is None

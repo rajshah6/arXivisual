@@ -66,16 +66,6 @@ async def test_section_lists_all_complete_videos_newest_first(client, db):
     assert sec["video_url"] == "https://x/4.mp4"
 
 
-async def test_upsert_to_pending_clears_previous_run_url_and_sets_paper(db):
-    await _seed(db)
-    await queries.upsert_visualization(
-        db, viz_id="viz_2608_13717_3", paper_id="2608.13717", section_id="2608.13717-section-2",
-        concept="Teacher -> Student", status="pending",
-    )
-    row = await queries.get_visualization(db, "viz_2608_13717_3")
-    assert row.status == "pending" and row.video_url is None and row.paper_id == "2608.13717"
-
-
 async def test_failed_status_drops_stale_url(db):
     await _seed(db)
     await queries.update_visualization_status(db, "viz_2608_13717_4", status="failed", error="boom")

@@ -137,7 +137,7 @@ class PaperPipelineWorkflow:
                     succeeded += 1
                 await workflow.execute_activity(
                     update_render_progress,
-                    ProgressUpdate(job_id=params.job_id, completed=completed, total=total),
+                    ProgressUpdate(job_id=params.job_id, completed=completed, total=total, succeeded=succeeded),
                     start_to_close_timeout=timedelta(minutes=1),
                     retry_policy=_INFRA_RETRY,
                 )

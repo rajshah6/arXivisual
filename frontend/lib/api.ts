@@ -258,6 +258,9 @@ export async function getPaper(arxivId: string): Promise<Paper | null> {
     pdf_url: data.pdf_url,
     html_url: data.html_url,
     sections,
+    rendering: data.visualizations.some(
+      (v) => v.status === "pending" || v.status === "rendering",
+    ),
   };
 }
 

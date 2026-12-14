@@ -553,8 +553,8 @@ async def get_video(video_id: str):
             filename=f"{video_id}.mp4"
         )
 
-    # Try cloud URL (R2 mode)
-    cloud_url = get_video_url(video_id)
+    # Try cloud URL (R2 mode). boto3 is synchronous: keep it off the event loop.
+    cloud_url = await asyncio.to_thread(get_video_url, video_id)
     if cloud_url and cloud_url.startswith("http"):
         return RedirectResponse(url=cloud_url, status_code=302)
 

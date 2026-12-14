@@ -265,29 +265,25 @@ async def _process_paper_job_impl(job_id: str, arxiv_id: str):
             logger.info("Creating visualization records in database...")
             viz_records = []
 
-            # Use paper-based prefix for consistent viz_ids across re-runs
             # Full sanitized arXiv id — a truncated prefix collided across
             # sibling ids (e.g. 2608.23551 vs 2608.23553 both mapped to
             # "26082355"), making papers overwrite each other's viz rows.
             paper_suffix = arxiv_id.replace(".", "_").replace("/", "_")
 
             for i, visualization in enumerate(generated_visualizations):
-                # Create consistent viz_id based on paper and index, not job
-                viz_id = f"viz_{paper_suffix}_{i+1}"
-                logger.info(f"  [{i+1}/{len(generated_visualizations)}] Creating record for {viz_id}")
-                logger.debug(f"    Concept: {visualization.concept}")
-                logger.debug(f"    Section: {visualization.section_id}")
-
-                await queries.upsert_visualization(
-                    db,
-                    viz_id=viz_id,
+                # New ids every run, like the Temporal path: reusing _1.._5
+                # blanked the previous run's videos before the new ones
+                # existed, and a failed re-run left the paper with none.
+                viz_id = await queries.insert_visualization_with_next_index(
+                    paper_suffix=paper_suffix,
                     paper_id=arxiv_id,
                     section_id=visualization.section_id,
                     concept=visualization.concept,
                     storyboard={"raw": visualization.storyboard},
                     manim_code=visualization.manim_code,
-                    status="pending",
+                    session_maker=async_session_maker,
                 )
+                logger.info(f"  [{i+1}/{len(generated_visualizations)}] Created record {viz_id}")
                 viz_records.append({
                     "id": viz_id,
                     "manim_code": visualization.manim_code,
@@ -430,6 +426,10 @@ async def _process_paper_job_impl(job_id: str, arxiv_id: str):
             if status == "failed":
                 logger.error("✗ JOB FAILED: %s — every render failed", job_id)
                 return
+
+            # Only a run that produced videos retires the previous run's rows.
+            if started_at is not None:
+                await queries.supersede_visualizations_before(db, arxiv_id, started_at)
 
             logger.info("Job status updated to %s with progress 1.0", status)
 

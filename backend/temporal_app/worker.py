@@ -71,8 +71,12 @@ PIPELINE_ACTIVITIES = [
     mark_job_failed,
     # Still registered here for workflows that scheduled a repair on the
     # pipeline queue before REPAIR_TASK_QUEUE existed (workflow.patched in
-    # workflows.py). New workflows never send it here; remove once no
-    # pre-change workflow can still be running (STALE_JOB_HOURS, 3 h).
+    # workflows.py). New workflows never send it here. Remove only once
+    # Temporal shows no running execution started before this was deployed:
+    #   temporal workflow list --query \
+    #     "ExecutionStatus='Running' AND StartTime < '<deploy time, RFC 3339>'"
+    # (STALE_JOB_HOURS is no bound: the reaper fails DB rows, and workflows
+    # are started without an execution timeout.)
     repair_visualization_code,
     record_render_failure,
 ]

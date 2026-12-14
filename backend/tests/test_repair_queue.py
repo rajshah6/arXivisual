@@ -142,32 +142,39 @@ async def test_bad_env_falls_back_instead_of_crashing_the_worker(built_workers, 
 
 
 async def test_ingest_is_not_stuck_behind_a_repair_pass():
-    """Slot model of the production incident: one paper's 4 repairs start,
-    then a new paper's ingest arrives. Each worker queue is a semaphore
-    with its slot count; time is scaled (1 unit = 1 minute)."""
+    """Slot model of the production incident: one paper's 4 repairs are
+    running, then a new paper's ingest asks for a pipeline slot. Each worker
+    queue is a semaphore with its slot count. No clocks: the repairs hold
+    their slots until released, so the only question is whether ingest gets
+    a slot while they are still running."""
 
-    async def run(pipeline_slots: int, repairs_on_pipeline: bool) -> float:
-        loop = asyncio.get_running_loop()
+    async def ingest_runs_during_repairs(pipeline_slots: int, repairs_on_pipeline: bool) -> bool:
         pipeline = asyncio.Semaphore(pipeline_slots)
         repair = asyncio.Semaphore(3)
-        unit = 0.01
-        t0 = loop.time()
+        release = asyncio.Event()
+        ingest_started = asyncio.Event()
 
-        async def activity(sem, minutes):
-            async with sem:
-                await asyncio.sleep(minutes * unit)
+        async def repair_activity():
+            async with pipeline if repairs_on_pipeline else repair:
+                await release.wait()
 
-        repairs = [
-            asyncio.create_task(activity(pipeline if repairs_on_pipeline else repair, 8))
-            for _ in range(4)
-        ]
-        await asyncio.sleep(0.1 * unit)
-        async with pipeline:  # ingest waits for a pipeline slot
-            started = (loop.time() - t0) / unit
-        await asyncio.gather(*repairs)
-        return started
+        async def ingest():
+            async with pipeline:
+                ingest_started.set()
 
-    before = await run(pipeline_slots=2, repairs_on_pipeline=True)
-    after = await run(pipeline_slots=4, repairs_on_pipeline=False)
-    assert before >= 15  # two rounds of 8-minute repairs ahead of it
-    assert after < 1
+        repairs = [asyncio.create_task(repair_activity()) for _ in range(4)]
+        await asyncio.sleep(0)  # repairs take their slots
+        ingest_task = asyncio.create_task(ingest())
+        for _ in range(5):
+            await asyncio.sleep(0)  # give ingest every chance to run
+        ran = ingest_started.is_set()
+        release.set()
+        await asyncio.gather(*repairs, ingest_task)
+        assert ingest_started.is_set()  # it does run once repairs finish
+        return ran
+
+    # Before: 2 pipeline slots, repairs on the pipeline queue -> ingest waits
+    # for them (two rounds of up-to-18-minute repairs in production).
+    assert await ingest_runs_during_repairs(2, repairs_on_pipeline=True) is False
+    # After: repairs on their own queue -> ingest starts right away.
+    assert await ingest_runs_during_repairs(4, repairs_on_pipeline=False) is True

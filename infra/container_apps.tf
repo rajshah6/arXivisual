@@ -563,6 +563,14 @@ resource "azurerm_container_app" "worker" {
     }
   }
 
+  dynamic "secret" {
+    for_each = var.openai_text_api_key != "" ? [1] : []
+    content {
+      name  = "openai-text-api-key"
+      value = var.openai_text_api_key
+    }
+  }
+
   template {
     # KEDA autoscaling off durable queue depth: papers queue on Temporal, and
     # the count of active jobs in OUR domain table is the truthful backlog
@@ -753,11 +761,19 @@ resource "azurerm_container_app" "worker" {
           value = var.posthog_host
         }
       }
-      # Keep LAST (positional diffing). Cloud role name for the worker's
+      # Cloud role name for the worker's
       # telemetry in Application Insights (see the same block on the API).
       env {
         name  = "OTEL_SERVICE_NAME"
         value = "arxivisual-worker"
+      }
+      # Append for positional diffing. OPENAI_API_KEY is reserved for TTS.
+      dynamic "env" {
+        for_each = var.openai_text_api_key != "" ? [1] : []
+        content {
+          name        = "OPENAI_TEXT_API_KEY"
+          secret_name = "openai-text-api-key"
+        }
       }
     }
   }

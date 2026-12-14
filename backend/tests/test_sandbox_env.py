@@ -19,6 +19,7 @@ from rendering import local_runner
 from rendering.sandbox_env import is_secret_env_name, scrubbed_env
 
 SECRET_ENV = {
+    "OPENAI_TEXT_API_KEY": "direct-text-secret",
     "AZURE_OPENAI_API_KEY": "azure-secret",
     "AZURE_OPENAI_ENDPOINT": "https://example.openai.azure.com",
     "S3_ACCESS_KEY": "s3-access",

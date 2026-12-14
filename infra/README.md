@@ -183,6 +183,14 @@ build `gh-<sha>` and `latest`, so the default always exists once the first
 build has run (`gh workflow run deploy-frontend.yml -f roll=false` on `main`);
 after creation Terraform ignores the image. Never prune the `latest` tag.
 
+For direct OpenAI text generation, supply `TF_VAR_openai_text_api_key`
+from the worker's `openai-text-api-key` secret for every plan and apply.
+Omitting it removes the route and returns text generation to Azure.
+The worker sends `gpt-6-luna` text calls to OpenAI first. It retries on
+Azure for HTTP 401, 403, 404 and 429. Vision and speech stay on Azure.
+Keep this key separate from `OPENAI_API_KEY`, which the render process
+uses for speech. Plans and state contain sensitive values.
+
 Supply them either as environment variables:
 
 ```sh

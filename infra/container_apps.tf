@@ -588,10 +588,29 @@ resource "azurerm_container_app" "worker" {
   template {
     # KEDA autoscaling off durable queue depth: papers queue on Temporal, and
     # the count of active jobs in OUR domain table is the truthful backlog
-    # signal. One extra replica per ~2 active jobs, capped at 3 (each replica
+    # signal. One extra replica per ~2 active jobs, capped at 5 (each replica
     # is 2 vCPU; the render concurrency cap applies per replica).
+    #
+    # 3 -> 5 (2026-12-14) for a global window of 18 new papers/hour: a paper
+    # is in flight ~25 min, so a full hour keeps 18 x 25/60 = 7-8 jobs active,
+    # which this rule maps to 4 replicas; at 3, papers waited at "Queued for
+    # processing". Replicas past the first bill only while jobs are active,
+    # i.e. per paper (the per-paper cost note on the API's
+    # DAILY_NEW_PAPER_CAP already counts scale-out). Database connections:
+    # each replica's pool is capped at 8 (DB_POOL_SIZE + DB_MAX_OVERFLOW, last
+    # env blocks below), so 5 x 8 + api 2 x 15 + Temporal 16 = 86 of
+    # max_connections = 100 (database.tf). The old 3 x 15 was already 91.
+    #
+    # ORDER: the pool cap only works on a worker image that reads
+    # DB_POOL_SIZE / DB_MAX_OVERFLOW (backend/db/connection.py), and this
+    # file does not set the worker's image (ignore_changes above; and
+    # deploy-backend.yml rolls only the API). Roll arxivisual-worker to such
+    # an image FIRST, while max_replicas is still 3, and check it with
+    #   az containerapp show -n arxivisual-worker -g arxivisual-rg \
+    #     --query "properties.template.containers[0].image" -o tsv
+    # then apply this. On an older image the env is ignored and 5 x 15 = 75.
     min_replicas = 1
-    max_replicas = 3
+    max_replicas = 5
     # Time between SIGTERM and SIGKILL on scale-in or a revision roll. The
     # default 30 s killed every render the replica held (Oct 1-19: 595 render
     # activities timed out twice without a video, ~CA$53/mo of generation
@@ -775,11 +794,25 @@ resource "azurerm_container_app" "worker" {
           value = var.posthog_host
         }
       }
-      # Keep LAST (positional diffing). Cloud role name for the worker's
-      # telemetry in Application Insights (see the same block on the API).
+      # Cloud role name for the worker's telemetry in Application Insights
+      # (see the same block on the API).
       env {
         name  = "OTEL_SERVICE_NAME"
         value = "arxivisual-worker"
+      }
+      # Appended after OTEL_SERVICE_NAME, which was last in the live app, so
+      # positional diffing shows only these two as additions. Keep new env
+      # blocks after them. Pool ceiling 4 + 4 = 8 connections per replica
+      # (backend/db/connection.py); see max_replicas for the budget. A replica
+      # runs at most ~10 activities, each holding a connection only for its
+      # short reads and writes, so 8 does not make them wait in practice.
+      env {
+        name  = "DB_POOL_SIZE"
+        value = "4"
+      }
+      env {
+        name  = "DB_MAX_OVERFLOW"
+        value = "4"
       }
     }
   }

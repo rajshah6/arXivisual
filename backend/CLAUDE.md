@@ -139,8 +139,10 @@ npm/pip audit (advisory). `evals.yml` — weekly (Mondays 06:00 UTC) golden-set 
   `VISUAL_QA_FRAMES` (3).
 - `VOICEOVER_TTS_SERVICE` `openai|gtts` (default `openai` = Azure-routed), `VOICEOVER_VOICE_NAME` (`nova`),
   `VOICEOVER_TTS_MODEL` (`gpt-4o-mini-tts`), `VOICEOVER_CACHE_DIR` (`/tmp/arxivisual-tts-cache`).
-- `RENDER_CONCURRENCY` (3) — parallel manim renders per host; `PIPELINE_CONCURRENCY` (2) — concurrent
-  generations on the Temporal worker (surplus queues on the server).
+- `RENDER_CONCURRENCY` (3) — parallel manim renders per host; `PIPELINE_CONCURRENCY` (4) — concurrent
+  pipeline activities (ingest, generation, progress, finalize) per worker replica; `REPAIR_CONCURRENCY` (3)
+  — concurrent visual-QA repairs, on their own `paper-repair` queue so a repair pass never holds the slots a
+  new paper's ingest needs (surplus on every queue waits on the server).
 - `RENDER_MODE` `local|modal` (default `local`; `modal` also disables the local RenderTester gate).
 - `RENDER_TEST_EXECUTE=1` (default) — RenderTester executes `construct()` in a dry-run subprocess with TTS
   stubbed (`agents/dry_run_driver.py`, ~0.2s/scene, no network): catches the runtime-error class import

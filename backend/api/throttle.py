@@ -217,7 +217,7 @@ def enforce_all(
 
 # Defaults: a person exploring the site can start 5 papers an hour; the whole
 # world combined is capped by the durable global window below (30/hour default;
-# prod sets 6). Set either env to 0 to disable that limiter.
+# prod sets 18). Set either env to 0 to disable that limiter.
 per_ip_limiter = SlidingWindowLimiter(
     max_events=_int_env("RATE_LIMIT_PROCESS_PER_IP", 5),
     window_seconds=_int_env("RATE_LIMIT_PROCESS_WINDOW_SECONDS", 3600),

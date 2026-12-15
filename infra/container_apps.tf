@@ -230,9 +230,18 @@ resource "azurerm_container_app" "api" {
       # Admission control (see backend/api/throttle.py). A crawler ran ~250
       # new papers/day through the defaults in Sept 2026 by spoofing the
       # per-IP header; these bound the blast radius regardless of who shows up.
+      #
+      # 6 -> 18 per rolling hour (2026-12-14; already set on the live app by
+      # hand, recorded here so the next apply does not put 6 back). At 6 the
+      # hourly window, not the daily cap, was turning people away: Dec 14 had
+      # 5-6 papers in most UTC hours, and a reader whose own paper was still
+      # queued counted against the window and got "at capacity" on retry.
+      # The daily cap below is the spend ceiling; this only shapes bursts.
+      # Throughput for 18/h needs the worker at up to 5 replicas
+      # (max_replicas on azurerm_container_app.worker).
       env {
         name  = "RATE_LIMIT_PROCESS_GLOBAL"
-        value = "6"
+        value = "18"
       }
       # 80 -> 50 (2026-10-21 audit, cap-bound-demand / demand-organic-cap-bound).
       # The cap has been the spend ceiling since Oct 11: exactly 80 accepted on
@@ -256,9 +265,16 @@ resource "azurerm_container_app" "api" {
       # expected demand (~75/day) lands near CA$16/day, under pace; 100 every
       # single day would be ~CA$19.5/day, ~9% over. If the 7-day average of
       # accepted papers passes ~89, set this to 90.
+      #
+      # 100 -> 200 (2026-12-14; already set on the live app by hand). At the
+      # same CA$5.5 fixed + CA$0.14 per paper, a full 200 is ~CA$33.5/day,
+      # ~1.9x the CA$17.95/day pace that lasts the credits to 2028-07-29; at
+      # that rate they run out well before then. Demand decides how much of
+      # that is reached: re-check the 7-day average of accepted papers against
+      # the ~89/day break-even, and lower this if it stays above it.
       env {
         name  = "DAILY_NEW_PAPER_CAP"
-        value = "100"
+        value = "200"
       }
       dynamic "env" {
         for_each = var.turnstile_secret_key != "" ? [1] : []

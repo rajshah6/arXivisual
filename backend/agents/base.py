@@ -1,4 +1,4 @@
-"""Base agent class with provider-switchable LLM support (Azure OpenAI / Dedalus)."""
+"""Base agent class with provider-switchable LLM support (Azure OpenAI / Gemini / Dedalus)."""
 
 import functools
 import json
@@ -25,9 +25,21 @@ except ImportError:
 # created in Azure AI Foundry (defaults to the model name, e.g. "gpt-5").
 DEFAULT_DEDALUS_MODEL = "claude-sonnet-4-5"
 
+# Gemini via Google's OpenAI-compatible endpoint (Google AI Studio key). The
+# default is a stable model on the free tier; GEMINI_MODEL picks another.
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+# Providers reached through the OpenAI SDK (chat.completions). Dedalus is not.
+OPENAI_COMPATIBLE_PROVIDERS = ("azure", "gemini")
+
 
 def _azure_deployment() -> str:
     return os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-5")
+
+
+def _gemini_default_model() -> str:
+    return os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
 
 
 # GPT-5 reasoning tokens count against max_completion_tokens. Agents size
@@ -69,14 +81,17 @@ def portable_reasoning_effort(env_var: str, default: str) -> str:
 
 
 def pipeline_reasoning_effort() -> str:
-    """The effort every Azure call sends unless the caller pins its own.
+    """The effort every LLM call sends unless the caller pins its own.
 
     AZURE_OPENAI_REASONING_EFFORT, default low (production sets medium in
-    infra/container_apps.tf). The single place that default lives: a
+    infra/container_apps.tf); GEMINI_REASONING_EFFORT, default low, when Gemini
+    is the active provider. The single place that default lives: a
     per-agent setting that "inherits the pipeline effort when unset" (the
     voiceover judge) must call this rather than repeat the literal, or the
     two drift the day the default changes.
     """
+    if _provider_or_none() == "gemini":
+        return portable_reasoning_effort("GEMINI_REASONING_EFFORT", "low")
     return portable_reasoning_effort("AZURE_OPENAI_REASONING_EFFORT", "low")
 
 
@@ -86,21 +101,27 @@ def _detect_provider() -> str:
     if explicit == "azure":
         _require_azure_env()
         return "azure"
+    if explicit == "gemini":
+        _require_gemini_env()
+        return "gemini"
     if explicit == "dedalus":
         _require_dedalus_env()
         return "dedalus"
     if explicit:
         raise RuntimeError(
-            f"Unknown LLM_PROVIDER={explicit!r}. Use 'azure' or 'dedalus'."
+            f"Unknown LLM_PROVIDER={explicit!r}. Use 'azure', 'gemini' or 'dedalus'."
         )
 
     if os.environ.get("AZURE_OPENAI_API_KEY") and os.environ.get("AZURE_OPENAI_ENDPOINT"):
         return "azure"
+    if os.environ.get("GEMINI_API_KEY"):
+        return "gemini"
     if os.environ.get("DEDALUS_API_KEY"):
         return "dedalus"
     raise RuntimeError(
         "No LLM provider configured. Set AZURE_OPENAI_API_KEY + AZURE_OPENAI_ENDPOINT "
-        "(Azure OpenAI, GPT-5 family) or DEDALUS_API_KEY (Dedalus)."
+        "(Azure OpenAI, GPT-5 family), GEMINI_API_KEY (Google Gemini) or "
+        "DEDALUS_API_KEY (Dedalus)."
     )
 
 
@@ -113,6 +134,11 @@ def _require_azure_env() -> None:
         raise RuntimeError(f"LLM_PROVIDER=azure but missing env vars: {', '.join(missing)}")
 
 
+def _require_gemini_env() -> None:
+    if not os.environ.get("GEMINI_API_KEY"):
+        raise RuntimeError("LLM_PROVIDER=gemini but GEMINI_API_KEY is not set.")
+
+
 def _require_dedalus_env() -> None:
     if not os.environ.get("DEDALUS_API_KEY"):
         raise RuntimeError("LLM_PROVIDER=dedalus but DEDALUS_API_KEY is not set.")
@@ -121,6 +147,26 @@ def _require_dedalus_env() -> None:
 def get_provider() -> str:
     """Get the current provider name (validates env on every call)."""
     return _detect_provider()
+
+
+def _provider_or_none() -> str | None:
+    """The active provider, or None when the env configures none (no raise)."""
+    try:
+        return _detect_provider()
+    except RuntimeError:
+        return None
+
+
+def default_tts_service() -> str:
+    """Narration service when VOICEOVER_TTS_SERVICE is unset.
+
+    "openai" needs an OpenAI-compatible speech endpoint: Azure's (routed at
+    render time) or a real OPENAI_API_KEY. Gemini's compatibility layer has no
+    speech endpoint, so a Gemini-only setup narrates with free gTTS.
+    """
+    if _provider_or_none() == "gemini" and not os.environ.get("OPENAI_API_KEY"):
+        return "gtts"
+    return "openai"
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +227,100 @@ def _get_azure_sync_client():
             timeout=300.0,
         )
     return _azure_sync_client
+
+
+# ---------------------------------------------------------------------------
+# Google Gemini — OpenAI-compatible endpoint, Google AI Studio API key
+# ---------------------------------------------------------------------------
+
+_gemini_async_client = None
+_gemini_sync_client = None
+
+# The free tier's per-minute limits are low and a paper fans out into many
+# calls; the SDK retries 429s with exponential backoff, so give it more tries.
+_GEMINI_MAX_RETRIES = 6
+
+
+def _gemini_base_url() -> str:
+    return os.environ.get("GEMINI_BASE_URL", "").strip() or DEFAULT_GEMINI_BASE_URL
+
+
+def _gemini_client_kwargs() -> dict:
+    return {
+        "base_url": _gemini_base_url(),
+        "api_key": os.environ["GEMINI_API_KEY"],
+        "timeout": 300.0,
+        "max_retries": _GEMINI_MAX_RETRIES,
+    }
+
+
+def _get_gemini_client():
+    global _gemini_async_client  # noqa: PLW0603 — lazy singleton cache
+    if _gemini_async_client is None:
+        _, AsyncOpenAI = _openai_classes()
+        _gemini_async_client = AsyncOpenAI(**_gemini_client_kwargs())
+    return _gemini_async_client
+
+
+def _get_gemini_sync_client():
+    global _gemini_sync_client  # noqa: PLW0603 — lazy singleton cache
+    if _gemini_sync_client is None:
+        OpenAI, _ = _openai_classes()
+        _gemini_sync_client = OpenAI(**_gemini_client_kwargs())
+    return _gemini_sync_client
+
+
+def _gemini_model(model: str | None) -> str:
+    """Map a requested model to a Gemini model id.
+
+    The agents and visual QA ask for Azure/Claude names (gpt-5-mini,
+    claude-sonnet-4-5); those map to GEMINI_MODEL. gemini-* names pass through.
+    """
+    if not model or not model.startswith("gemini"):
+        return _gemini_default_model()
+    return model
+
+
+def get_compat_client(provider: str):
+    """Async OpenAI-SDK client for an OpenAI-compatible provider."""
+    return _get_gemini_client() if provider == "gemini" else _get_azure_client()
+
+
+def _get_compat_sync_client(provider: str):
+    return _get_gemini_sync_client() if provider == "gemini" else _get_azure_sync_client()
+
+
+def resolve_model(model: str | None, provider: str) -> str:
+    """The model id/deployment to send for ``provider``."""
+    return _gemini_model(model) if provider == "gemini" else _azure_model(model)
+
+
+def adapt_request_kwargs(kwargs: dict, provider: str) -> dict:
+    """Adjust chat.completions kwargs built for Azure to ``provider``.
+
+    Gemini's compatibility layer documents ``max_tokens``, not the newer
+    ``max_completion_tokens``. Thinking tokens are billed as output there too,
+    so the Azure reasoning headroom carries over unchanged.
+    """
+    if provider == "gemini" and "max_completion_tokens" in kwargs:
+        kwargs = dict(kwargs)
+        kwargs["max_tokens"] = kwargs.pop("max_completion_tokens")
+    return kwargs
+
+
+def _compat_request_kwargs(
+    provider: str,
+    model: str | None,
+    prompt: str,
+    system_prompt: str,
+    max_tokens: int,
+    json_mode: bool,
+    reasoning_effort: str | None,
+) -> dict:
+    kwargs = _azure_request_kwargs(
+        resolve_model(model, provider), prompt, system_prompt, max_tokens, json_mode, reasoning_effort
+    )
+    return adapt_request_kwargs(kwargs, provider)
 
 
 def _azure_model(model: str | None) -> str:
@@ -259,8 +399,11 @@ def get_model_name(model: str | None = None) -> str:
     """Get the model name for the active provider."""
     if model:
         return model
-    if get_provider() == "azure":
+    provider = get_provider()
+    if provider == "azure":
         return _azure_deployment()
+    if provider == "gemini":
+        return _gemini_default_model()
     return DEFAULT_DEDALUS_MODEL
 
 
@@ -295,26 +438,27 @@ async def call_llm(
     input_words = len(prompt.split())
     t0 = time.monotonic()
 
-    if provider == "azure":
-        resolved = _azure_model(model)
-        logger.info(f"[LLM] Calling azure/{resolved} ({input_words} input words, max_tokens={max_tokens})")
+    if provider in OPENAI_COMPATIBLE_PROVIDERS:
+        resolved = resolve_model(model, provider)
+        label = f"{provider}/{resolved}"
+        logger.info(f"[LLM] Calling {label} ({input_words} input words, max_tokens={max_tokens})")
         try:
-            client = _get_azure_client()
+            client = get_compat_client(provider)
             resp = await client.chat.completions.create(
                 **_with_trace_name(
-                    _azure_request_kwargs(
-                        resolved, prompt, system_prompt, max_tokens, json_mode, reasoning_effort
+                    _compat_request_kwargs(
+                        provider, model, prompt, system_prompt, max_tokens, json_mode, reasoning_effort
                     ),
                     name,
                 )
             )
             output = resp.choices[0].message.content or ""
             elapsed = time.monotonic() - t0
-            logger.info(f"[LLM] azure/{resolved} responded in {elapsed:.1f}s ({len(output.split())} output words)")
+            logger.info(f"[LLM] {label} responded in {elapsed:.1f}s ({len(output.split())} output words)")
             return output
         except Exception as e:
             elapsed = time.monotonic() - t0
-            logger.error(f"[LLM] azure/{resolved} FAILED after {elapsed:.1f}s: {type(e).__name__}: {e}")
+            logger.error(f"[LLM] {label} FAILED after {elapsed:.1f}s: {type(e).__name__}: {e}")
             raise
 
     dedalus_model = _dedalus_model(model or DEFAULT_DEDALUS_MODEL)
@@ -351,13 +495,12 @@ def call_llm_sync(
     """Synchronous LLM call routed through the configured provider (see call_llm)."""
     provider = get_provider()
 
-    if provider == "azure":
-        resolved = _azure_model(model)
-        client = _get_azure_sync_client()
+    if provider in OPENAI_COMPATIBLE_PROVIDERS:
+        client = _get_compat_sync_client(provider)
         resp = client.chat.completions.create(
             **_with_trace_name(
-                _azure_request_kwargs(
-                    resolved, prompt, system_prompt, max_tokens, json_mode, reasoning_effort
+                _compat_request_kwargs(
+                    provider, model, prompt, system_prompt, max_tokens, json_mode, reasoning_effort
                 ),
                 name,
             )
@@ -452,8 +595,8 @@ class BaseAgent:
     """
     Base class for all AI agents in the pipeline.
 
-    Provider is selected via env: Azure OpenAI (AZURE_OPENAI_*) or
-    Dedalus (DEDALUS_API_KEY). See _detect_provider().
+    Provider is selected via env: Azure OpenAI (AZURE_OPENAI_*), Gemini
+    (GEMINI_API_KEY) or Dedalus (DEDALUS_API_KEY). See _detect_provider().
     """
 
     def __init__(
@@ -479,6 +622,8 @@ class BaseAgent:
         # Log active provider
         if self._provider == "azure":
             print(f"☁️  Azure OpenAI → {_azure_model(self.model)}")
+        elif self._provider == "gemini":
+            print(f"✨ Gemini → {_gemini_model(self.model)}")
         else:
             print(f"🔮 Dedalus SDK → anthropic/{self.model}")
 

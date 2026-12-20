@@ -38,6 +38,7 @@ try:
     from ..models.paper import StructuredPaper
     from ..models.spatial import SpatialValidatorOutput
     from ..models.voiceover import VoiceoverValidationOutput
+    from .base import default_tts_service
     from .code_validator import CodeValidator
     from .manim_generator import ManimGenerator
     from .render_tester import RenderTester, RenderTestOutput
@@ -47,6 +48,7 @@ try:
     from .voiceover_script_validator import VoiceoverScriptValidator
 except ImportError:
     sys.path.insert(0, str(Path(__file__).parent.parent))
+    from agents.base import default_tts_service
     from agents.code_validator import CodeValidator
     from agents.manim_generator import ManimGenerator
     from agents.render_tester import RenderTester, RenderTestOutput
@@ -85,8 +87,10 @@ ENABLE_RENDER_TESTING = RENDER_MODE != "modal"
 # Voiceover configuration
 # TTS defaults to Azure OpenAI (gpt-4o-mini-tts, routed via the OpenAI-compatible
 # endpoint at render time); set VOICEOVER_TTS_SERVICE=gtts for the free fallback.
+# A Gemini-only setup has no speech endpoint and defaults to gTTS
+# (base.default_tts_service).
 ENABLE_VOICEOVER = True
-VOICEOVER_TTS_SERVICE = os.getenv("VOICEOVER_TTS_SERVICE", "openai")
+VOICEOVER_TTS_SERVICE = os.getenv("VOICEOVER_TTS_SERVICE") or default_tts_service()
 VOICEOVER_VOICE_NAME = os.getenv("VOICEOVER_VOICE_NAME", "nova")
 VOICEOVER_NARRATION_STYLE = "friendly_tutor"
 VOICEOVER_TARGET_DURATION_SECONDS = (30, 45)

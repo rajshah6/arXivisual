@@ -26,6 +26,7 @@ SECRET_ENV_PREFIXES = (
     "S3_",
     "LANGFUSE_",
     "DEDALUS_",
+    "GEMINI_",
     "POSTHOG_",
     "APPLICATIONINSIGHTS_",
     "TURNSTILE_",

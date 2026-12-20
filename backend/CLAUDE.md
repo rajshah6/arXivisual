@@ -18,7 +18,8 @@ POST /api/process  (api/routes.py: rate-limit + dedupe [api/throttle.py] + stale
   Postgres via async SQLAlchemy (db/) ← frontend polls GET /api/status/{job_id}
 ```
 
-- **LLM**: Azure OpenAI GPT-5 family, provider-switchable via `agents/base.py` (Dedalus = legacy fallback).
+- **LLM**: Azure OpenAI GPT-5 family, provider-switchable via `agents/base.py`: Gemini (Google's OpenAI-compatible
+  endpoint, same SDK client; `adapt_request_kwargs` renames `max_completion_tokens` → `max_tokens`) or Dedalus (legacy fallback).
 - **TTS**: Azure OpenAI `gpt-4o-mini-tts` as manim-voiceover `OpenAIService`; env routed to Azure's
   OpenAI-compatible endpoint at render time by `rendering/local_runner.py:_tts_subprocess_env`.
 - **Rendering**: local subprocess (`RENDER_MODE=local`, the default and what prod runs). Modal exists
@@ -87,11 +88,14 @@ npm/pip audit (advisory). `evals.yml` — weekly (Mondays 06:00 UTC) golden-set 
 
 ## Env vars (\* = secret; template: `.env.example`)
 
-- `AZURE_OPENAI_API_KEY`\*, `AZURE_OPENAI_ENDPOINT` — primary provider (auto-detected; `LLM_PROVIDER=azure|dedalus` forces).
+- `AZURE_OPENAI_API_KEY`\*, `AZURE_OPENAI_ENDPOINT` — primary provider (auto-detected; `LLM_PROVIDER=azure|gemini|dedalus` forces).
 - `AZURE_OPENAI_DEPLOYMENT` (default `gpt-5`), `AZURE_OPENAI_REASONING_EFFORT` (default `low`; prod `medium`).
   `VOICE_JUDGE_REASONING_EFFORT` (`low|medium|high`, unset = inherits the global) pins the narration judge's
   effort alone — a 512-token rubric whose output was 74% reasoning at medium; the visual-QA twin is
   `VISUAL_QA_REASONING_EFFORT` (default `medium`).
+- `GEMINI_API_KEY`\* — Google Gemini provider (auto-detected after Azure; `LLM_PROVIDER=gemini` forces). `GEMINI_MODEL`
+  (default `gemini-3.5-flash-lite`; every gpt-*/claude-* model name the code asks for maps to it), `GEMINI_REASONING_EFFORT`
+  (`low|medium|high`, default `low`), `GEMINI_BASE_URL` (override). Narration defaults to gTTS unless `OPENAI_API_KEY` is set.
 - `DEDALUS_API_KEY`\* — legacy fallback provider (also powers optional Context7 docs via `agents/context7_docs.py`).
 - `DATABASE_URL`\* — Postgres; `postgres://` is auto-rewritten to `postgresql+asyncpg://`. Unset = SQLite.
 - `STORAGE_MODE` `local|r2`; for r2: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`\*, `S3_SECRET_KEY`\*, `S3_PUBLIC_URL`.

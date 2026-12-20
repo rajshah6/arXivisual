@@ -68,7 +68,7 @@ Each paper is fetched and split into sections, analyzed (`SectionAnalyzer`), sto
 - Node.js 20.9+ (Next.js 16 minimum)
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - FFmpeg, Cairo, Pango (for Manim); a LaTeX distribution for `MathTex` scenes
-- An Azure OpenAI resource with a GPT-5-family deployment (Dedalus Labs works as a legacy fallback provider)
+- An Azure OpenAI resource with a GPT-5-family deployment, or a Google Gemini API key (free tier at [Google AI Studio](https://aistudio.google.com/apikey); narration then uses gTTS). Dedalus Labs works as a legacy fallback provider
 
 ### Backend
 

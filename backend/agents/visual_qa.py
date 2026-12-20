@@ -29,22 +29,26 @@ from pydantic import BaseModel, Field
 # Handle imports for both package and direct execution
 try:
     from .base import (
-        _azure_model,
-        _get_azure_client,
+        OPENAI_COMPATIBLE_PROVIDERS,
         _with_trace_name,
+        adapt_request_kwargs,
+        get_compat_client,
         get_provider,
         portable_reasoning_effort,
+        resolve_model,
     )
 except ImportError:  # pragma: no cover - direct execution path
     import sys
 
     sys.path.insert(0, str(Path(__file__).parent.parent))
     from agents.base import (
-        _azure_model,
-        _get_azure_client,
+        OPENAI_COMPATIBLE_PROVIDERS,
         _with_trace_name,
+        adapt_request_kwargs,
+        get_compat_client,
         get_provider,
         portable_reasoning_effort,
+        resolve_model,
     )
 
 logger = logging.getLogger(__name__)
@@ -183,27 +187,35 @@ def _parse_verdict(text: str) -> VisualQAResult:
 
 
 def judge_request(
-    frames: list[bytes], *, model: str | None = None, effort: str | None = None
+    frames: list[bytes],
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+    provider: str = "azure",
 ) -> dict:
     """chat.completions kwargs for the judge. Shared with tools/model_smoke.py,
     which passes ``model``/``effort`` to try another deployment."""
     content: list[dict] = [{"type": "text", "text": JUDGE_PROMPT}, *_frame_parts(frames)]
-    return {
-        "model": _azure_model(model or VISUAL_QA_MODEL),
-        "messages": [{"role": "user", "content": content}],
-        "max_completion_tokens": 4096,
-        "reasoning_effort": effort or VISUAL_QA_REASONING_EFFORT,
-    }
+    return adapt_request_kwargs(
+        {
+            "model": resolve_model(model or VISUAL_QA_MODEL, provider),
+            "messages": [{"role": "user", "content": content}],
+            "max_completion_tokens": 4096,
+            "reasoning_effort": effort or VISUAL_QA_REASONING_EFFORT,
+        },
+        provider,
+    )
 
 
 async def judge_video(video_bytes: bytes, viz_id: str = "") -> VisualQAResult | None:
     """Judge a rendered video's frames for layout defects.
 
-    Returns None when QA can't run (non-Azure provider, ffmpeg failure, API
-    error) — observe mode never breaks the pipeline.
+    Returns None when QA can't run (provider without a vision path, ffmpeg
+    failure, API error) — observe mode never breaks the pipeline.
     """
-    if get_provider() != "azure":
-        logger.info("[VisualQA] Skipped (non-Azure provider has no vision path)")
+    provider = get_provider()
+    if provider not in OPENAI_COMPATIBLE_PROVIDERS:
+        logger.info("[VisualQA] Skipped (%s provider has no vision path)", provider)
         return None
     try:
         # sample_frames is blocking subprocess + file I/O — keep it off the
@@ -214,12 +226,13 @@ async def judge_video(video_bytes: bytes, viz_id: str = "") -> VisualQAResult | 
         return None
 
     try:
-        client = _get_azure_client()
+        request = judge_request(frames, provider=provider)
+        client = get_compat_client(provider)
         resp = await client.chat.completions.create(
-            **_with_trace_name(judge_request(frames), "visual_qa_judge")
+            **_with_trace_name(request, "visual_qa_judge")
         )
         verdict = _parse_verdict(resp.choices[0].message.content or "")
-        verdict.judge_model = VISUAL_QA_MODEL
+        verdict.judge_model = request["model"]
         verdict.frames_checked = len(frames)
         return verdict
     except Exception as exc:
@@ -268,6 +281,7 @@ def repair_request(
     *,
     model: str | None = None,
     effort: str | None = None,
+    provider: str = "azure",
 ) -> dict:
     """chat.completions kwargs for the vision repair (see judge_request)."""
     content: list[dict] = [
@@ -281,13 +295,16 @@ def repair_request(
         },
         *_frame_parts(frames),
     ]
-    return {
-        "model": _azure_model(model or VISUAL_QA_REPAIR_MODEL),
-        "messages": [{"role": "user", "content": content}],
-        # Full corrected scene (~3-4k tokens) + reasoning headroom.
-        "max_completion_tokens": 16000,
-        "reasoning_effort": effort or VISUAL_QA_REASONING_EFFORT,
-    }
+    return adapt_request_kwargs(
+        {
+            "model": resolve_model(model or VISUAL_QA_REPAIR_MODEL, provider),
+            "messages": [{"role": "user", "content": content}],
+            # Full corrected scene (~3-4k tokens) + reasoning headroom.
+            "max_completion_tokens": 16000,
+            "reasoning_effort": effort or VISUAL_QA_REASONING_EFFORT,
+        },
+        provider,
+    )
 
 
 async def repair_code_with_frames(
@@ -299,7 +316,8 @@ async def repair_code_with_frames(
     None when the vision path is unavailable — the caller falls back to
     text-only repair, so this can never make things worse.
     """
-    if get_provider() != "azure":
+    provider = get_provider()
+    if provider not in OPENAI_COMPATIBLE_PROVIDERS:
         return None
     try:
         frames = await asyncio.to_thread(sample_frames, video_bytes)
@@ -308,9 +326,11 @@ async def repair_code_with_frames(
         return None
 
     try:
-        client = _get_azure_client()
+        client = get_compat_client(provider)
         resp = await client.chat.completions.create(
-            **_with_trace_name(repair_request(code, issues, frames), "visual_qa_repair_vision")
+            **_with_trace_name(
+                repair_request(code, issues, frames, provider=provider), "visual_qa_repair_vision"
+            )
         )
         out = resp.choices[0].message.content or ""
         return out if out.strip() else None

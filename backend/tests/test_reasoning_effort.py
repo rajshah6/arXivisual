@@ -233,7 +233,7 @@ def azure_vision(monkeypatch):
 
     def use(content: str) -> _RecordingClient:
         client = _RecordingClient(content)
-        monkeypatch.setattr(visual_qa, "_get_azure_client", lambda: client)
+        monkeypatch.setattr(visual_qa, "get_compat_client", lambda _provider: client)
         return client
 
     return use

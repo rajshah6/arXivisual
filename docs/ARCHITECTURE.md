@@ -88,7 +88,7 @@ Every agent call routes through `call_llm` / `call_llm_sync`, which resolve a pr
 - GPT-5 reasoning tokens count against `max_completion_tokens`, so each request adds 4096 tokens of headroom above the agent's visible-answer budget; `AZURE_OPENAI_REASONING_EFFORT` (default `low`) trades depth for speed and cost.
 - Prompt templates are formatted with `str.replace`, not `str.format` — paper text is full of LaTeX braces.
 
-A Dedalus Labs provider remains selectable as a legacy fallback (`DEDALUS_API_KEY`). Historical footnote: `agents/dedalus_base.py` (multi-model handoff chains) and `agents/voiceover_generator.py` (a post-hoc voiceover transform, superseded by unified generation and disabled by default) are legacy code from that era, slated for removal.
+Google Gemini is a second OpenAI-compatible provider (`GEMINI_API_KEY`, optional `GEMINI_MODEL` / `GEMINI_REASONING_EFFORT`): the same OpenAI SDK client pointed at Google's compatibility endpoint, sending `max_tokens` instead of `max_completion_tokens`. Visual QA works on it; narration defaults to gTTS because that endpoint has no speech API. A Dedalus Labs provider remains selectable as a legacy fallback (`DEDALUS_API_KEY`). Historical footnote: `agents/dedalus_base.py` (multi-model handoff chains) and `agents/voiceover_generator.py` (a post-hoc voiceover transform, superseded by unified generation and disabled by default) are legacy code from that era, slated for removal.
 
 ## Voiceover / TTS
 
@@ -155,7 +155,7 @@ backend/
                              honest terminal status
   agents/
     pipeline.py              Orchestration, gate sequence, retry loop
-    base.py                  Provider routing (Azure OpenAI / Dedalus),
+    base.py                  Provider routing (Azure OpenAI / Gemini / Dedalus),
                              Langfuse wrapper, prompt loading
     section_analyzer.py      Finds visualization-worthy concepts
     visualization_planner.py Scene-by-scene storyboards
